@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "threadbreaker",
+  "version": "${version}",
+  "name": "ThreadBreaker",
+  "description": "A standalone Fabric mod project for NexoraMC.",
+  "authors": [
+    "ThreadBreaker Development"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.threadbreaker.ThreadBreaker"
+    ],
+    "client": [
+      "dev.threadbreaker.ThreadBreakerClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.3",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "mixins": [
+    "threadbreaker.mixins.json"
+  ]
+}

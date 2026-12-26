@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.threadbreaker.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["LivingRendererMixin", "HumanoidModelMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
