@@ -1,5 +1,6 @@
 package dev.threadbreaker;
 
+import dev.threadbreaker.mixin.EntityAccessor;
 import java.util.HashSet;
 import java.util.Random;
 import java.util.Set;
@@ -113,7 +114,7 @@ final class UnknownRevenge {
         for (ServerPlayer p : boss.players()) {
             Vec3 d = p.position().subtract(boss.pos);
             if (!boss.canFight(p) || d.horizontalDistance() > r || Math.abs(d.y) > 3 || !hit.add(p.getUUID())) continue;
-            p.invulnerableTime = 0;
+            ((EntityAccessor) p).tb$setInvulnerableTime(0);
             boss.hurt(p, Tuning.REVENGE_DAMAGE);       // mob_attack: armadura y escudo cuentan
             Vec3 out = new Vec3(d.x, 0, d.z).normalize().scale(Tuning.REVENGE_KNOCKBACK);
             boss.sendStun(p.getId(), 44, PlayerPose.LAUNCH_ID);

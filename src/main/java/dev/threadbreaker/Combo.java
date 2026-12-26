@@ -1,5 +1,6 @@
 package dev.threadbreaker;
 
+import dev.threadbreaker.mixin.EntityAccessor;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -132,8 +133,13 @@ public final class Combo {
         }
     }
 
+    private static void swing(ServerPlayer player) {
+        var animation = player.getMainHandItem().get(DataComponents.ATTACK_ANIMATION);
+        if (animation != null) player.swing(InteractionHand.MAIN_HAND, animation, true);
+    }
+
     private static void slash(ServerPlayer player, State s, boolean first) {
-        player.swing(InteractionHand.MAIN_HAND, true);
+        swing(player);
         move(player, s.dir.scale(0.5));
         ServerLevel level = player.level();
         for (LivingEntity target : targets(player, s.dir)) {
@@ -155,7 +161,7 @@ public final class Combo {
         Vec3 tip = player.position().add(s.dir.scale(1.2)).add(0, 1.1, 0);
         player.level().sendParticles(ParticleTypes.CRIT, tip.x, tip.y, tip.z, 12, 0.25, 0.25, 0.25, 0.3);
         if ((t - TRANSFORM) % 4 != 0) return; // 4 impactos
-        player.swing(InteractionHand.MAIN_HAND, true);
+        swing(player);
         for (LivingEntity target : targets(player, s.dir)) {
             if (blocks(target, player)) {
                 stun(player, s);
@@ -193,7 +199,7 @@ public final class Combo {
     private static void hurt(ServerPlayer player, LivingEntity target, float amount) {
         ServerLevel level = player.level();
         dealing = true;
-        target.invulnerableTime = 0;
+        ((EntityAccessor) target).tb$setInvulnerableTime(0);
         target.hurtServer(level, level.damageSources().playerAttack(player), amount);
         dealing = false;
     }

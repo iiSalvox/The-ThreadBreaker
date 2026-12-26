@@ -1,5 +1,6 @@
 package dev.threadbreaker;
 
+import dev.threadbreaker.mixin.EntityAccessor;
 import com.google.gson.Gson;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import java.io.InputStreamReader;
@@ -198,11 +199,11 @@ public final class UnknownBoss {
             UnknownBoss boss = current;
             if (boss == null || !entity.getUUID().equals(boss.body)) return true;
             if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return true;   // /kill
-            if (boss.qte != null || boss.mode == Mode.REVENGE || entity.invulnerableTime > 10) return false;
+            if (boss.qte != null || boss.mode == Mode.REVENGE || ((EntityAccessor) entity).tb$getInvulnerableTime() > 10) return false;
             if (boss.mode == Mode.DESPERATION) return false;   // solo lo corta un tackle
             if (source.getEntity() instanceof ServerPlayer attacker && boss.reactToHit(attacker,
                     source.getDirectEntity() == attacker, amount)) return false;
-            entity.invulnerableTime = 20;
+            ((EntityAccessor) entity).tb$setInvulnerableTime(20);
             boss.damageBoss(amount);
             boss.revenge.hit(amount);
             boss.flinch = true;
@@ -1115,7 +1116,7 @@ public final class UnknownBoss {
             cooldown = PAUSE * 2;
             return;
         }
-        p.invulnerableTime = 0;
+        ((EntityAccessor) p).tb$setInvulnerableTime(0);
         hurt(p, damage);
         sendStun(p.getId(), knock ? 44 : 12, knock ? PlayerPose.LAUNCH_ID : PlayerPose.HIT_ID);
         run(fmt("particle minecraft:crit %.2f %.2f %.2f 0.3 0.3 0.3 0.2 14", p.getX(), p.getY() + 1.1, p.getZ()));

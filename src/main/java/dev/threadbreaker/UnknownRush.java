@@ -1,5 +1,6 @@
 package dev.threadbreaker;
 
+import dev.threadbreaker.mixin.EntityAccessor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -153,7 +154,7 @@ final class UnknownRush {
         // los golpes intermedios dejan siempre al menos 1 de vida
         float safe = Math.min(damage, p.getHealth() - 1f);
         if (safe > 0) {
-            p.invulnerableTime = 0;
+            ((EntityAccessor) p).tb$setInvulnerableTime(0);
             boss.hurt(p, safe);
         }
         Vec3 at = p.position().add(0, 1.2, 0);
@@ -167,7 +168,7 @@ final class UnknownRush {
 
     private void blackFlash(ServerPlayer p) {
         flashAt = p.position().add(0, 1.2, 0);
-        p.invulnerableTime = 0;
+        ((EntityAccessor) p).tb$setInvulnerableTime(0);
         boss.hurt(p, FINISHER);
         bolts.add(boss.display("black_bolt_0", flashAt, UnknownBoss.transform(0, 0, 0, 0.5, 0.5, 0.5)));
         boss.run("effect give " + targetId + " minecraft:darkness 2 0 true");

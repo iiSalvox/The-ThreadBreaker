@@ -1,5 +1,6 @@
 package dev.threadbreaker;
 
+import dev.threadbreaker.mixin.EntityAccessor;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -251,7 +252,7 @@ final class UnknownDesperation {
         }
         float safe = Math.min(DAMAGE, p.getHealth() - 1f);   // deja siempre medio corazon
         if (safe <= 0) return;
-        p.invulnerableTime = 0;
+        ((EntityAccessor) p).tb$setInvulnerableTime(0);
         boss.run(UnknownBoss.fmt("damage %s %.1f minecraft:magic", p.getUUID(), safe));
         boss.sendStun(p.getId(), 44, PlayerPose.LAUNCH_ID);
     }
