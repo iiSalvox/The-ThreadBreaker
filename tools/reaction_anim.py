@@ -41,8 +41,6 @@ def armed(hand, blade, pitch=0, yaw=0, low=0, fwd=0, left=None):
     fr[P.index("sword")] = [round(float(x), 4) for x in (*(hand + blade*.25), *matq(Q.swing(V(0, 1, 0), blade)))]
     return fr
 
-# +x es la izquierda del jefe, -x la derecha
-# (frame, mano, hoja, torso pitch, torso yaw, pelvis baja, avanza)
 QUAD = [
     (0,  (-.80, 1.10, .20),  (-.20, -.30, .90),  0,    0,    0,    0),
     (7,  (.15, 1.05, .70),   (.80, -.50, .35),   .22,  .50,  -.14, -.04),
