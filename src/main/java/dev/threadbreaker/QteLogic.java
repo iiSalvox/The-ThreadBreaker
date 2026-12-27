@@ -12,10 +12,18 @@ final class QteLogic {
 
     final int[] sequence = new int[KEYS];
     int index;
-    private int left = TICKS_PER_KEY + GRACE;
+    private final int perKey;
+    private int left;
     private int previous;
 
     QteLogic(Random random, int heldNow) {
+        this(random, heldNow, 0);
+    }
+
+    /** adapted = parrys que el jefe ya ha sufrido: cada uno acorta el tiempo por tecla. */
+    QteLogic(Random random, int heldNow, int adapted) {
+        perKey = Math.max(15, TICKS_PER_KEY - 3 * adapted);
+        left = perKey + GRACE;
         previous = heldNow;   // lo que ya estaba pulsado (p. ej. W al correr) no cuenta
         int last = -1;
         for (int i = 0; i < KEYS; i++) {
@@ -30,7 +38,7 @@ final class QteLogic {
 
     /** De 0 (recien cambiada la tecla) a 1 (a punto de fallar). */
     double pressure() {
-        return 1 - Math.min(1, left / (double) TICKS_PER_KEY);
+        return 1 - Math.min(1, left / (double) perKey);
     }
 
     Result update(int held) {
@@ -38,7 +46,7 @@ final class QteLogic {
         previous = held;
         if (pressed != 0) {
             if (pressed != sequence[index]) return Result.FAIL;
-            left = TICKS_PER_KEY;
+            left = perKey;
             return ++index == KEYS ? Result.WIN : Result.NEXT;
         }
         return --left <= 0 ? Result.FAIL : Result.WAIT;

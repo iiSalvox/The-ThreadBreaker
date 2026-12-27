@@ -28,6 +28,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -51,6 +52,10 @@ public final class UnknownBoss {
     private static final double CHARGE_SPEED = 0.42;
     private static final TagKey<Item> SPEARS = TagKey.create(Registries.ITEM,
             Identifier.fromNamespaceAndPath("minecraft", "spears"));
+    // lanzas que pueden abrir el duelo (sin madera, piedra ni oro): data/threadbreaker/tags/item/qte_spears.json
+    private static final TagKey<Item> QTE_SPEARS = TagKey.create(Registries.ITEM,
+            Identifier.fromNamespaceAndPath(ThreadBreaker.MOD_ID, "qte_spears"));
+    private static final int SPEAR_WAIT = 160;        // tras un duelo, no abre otro enseguida (8 s)
     private static final float SLAM_DAMAGE = 8f;
     private static final float SLASH_DAMAGE = 4f;
     private static final float DRILL_DAMAGE = 2f;     // 4 impactos
@@ -64,7 +69,7 @@ public final class UnknownBoss {
     private static final int STUN = 40;          // 2 segundos
     private static final int PAUSE = 30;         // entre ataques
     private static final double SPEED = 0.22;
-    private static final double AGGRO = 32;
+    private static final double AGGRO = 64;
 
     // orden de ataques: el combo basico va entre los especiales
     private static final Mode[] ROTATION = {
@@ -75,7 +80,7 @@ public final class UnknownBoss {
 
     private enum Mode {
         IDLE, CHASE, COMBO, JUMP, CIRCLE, END, RECOVER, RUSH, DRILL, QTE,
-        BASIC, HURT, REVENGE, DESPERATION, QUAD, EVADE, BLOCK, THROW
+        BASIC, HURT, REVENGE, DESPERATION, QUAD, EVADE, BLOCK, THROW, SHOCK
     }
 
     private static final class Data {
@@ -87,6 +92,7 @@ public final class UnknownBoss {
     private static Data data;
     private static UnknownBoss current;
     private static boolean showHitbox;
+    private static int sweep;
 
     private final MinecraftServer server;
     private final ServerLevel level;
@@ -106,6 +112,14 @@ public final class UnknownBoss {
     private UnknownDesperation desperation;
     private final Vec3 home;              // donde aparecio: centro de la arena
     private final RevengeValue revenge = new RevengeValue();
+    private final java.util.Map<UUID, Integer> lastHitBy = new java.util.HashMap<>();   // inmunidad por atacante
+    final Adaptation adaptation = new Adaptation();
+    private int dodges;                   // esquivas hechas
+    private boolean punish;               // contraatacar al acabar la esquiva
+    private final Map<UUID, Integer> hitters = new HashMap<>();   // quien le ha pegado y cuando
+    private int shockWait;
+    private double shockY;                // suelo bajo el mientras levita
+    private int blocked;                  // ticks seguidos chocando
     private boolean flinch;               // golpe recibido pendiente de reaccionar
     private boolean desperate;            // el desperation move solo sale una vez
     private final UnknownSenses senses = new UnknownSenses(this);
@@ -132,6 +146,10 @@ public final class UnknownBoss {
     private int t;
     private int age;
     private int cooldown = 40;
+    private int spearWait;
+    private int huntWait;                 // espera entre saltos de caza
+    private int lastFlinch = -1000;
+    private final Guard guard = new Guard();
     private final Set<UUID> hitThisSwing = new HashSet<>();
     private int waveStart = -1;
     private int nextAttack;   // posicion en ROTATION
@@ -150,6 +168,8 @@ public final class UnknownBoss {
         } catch (Exception e) {
             throw new IllegalStateException("No se pudo leer unknown_anim.json", e);
         }
+
+        UnknownRush.load();
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
             LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("unknown")
@@ -199,14 +219,41 @@ public final class UnknownBoss {
             UnknownBoss boss = current;
             if (boss == null || !entity.getUUID().equals(boss.body)) return true;
             if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return true;   // /kill
-            if (boss.qte != null || boss.mode == Mode.REVENGE || ((EntityAccessor) entity).tb$getInvulnerableTime() > 10) return false;
+            // asfixia, cactus, fuego, caidas...: el escenario no le hace dano ni le frena
+            if (source.getEntity() == null) return false;
+            if (boss.qte != null || boss.mode == Mode.REVENGE || (boss.age - boss.lastHitBy.getOrDefault(boss.attackerId(source.getEntity()), -100) < 10
+                    && ((EntityAccessor) entity).tb$getInvulnerableTime() > 0)) return false;
+            // proyectiles: se decide en el impacto, vengan de donde vengan
+            if (source.getEntity() instanceof ServerPlayer shooter && source.getDirectEntity() instanceof Projectile shot
+                    && boss.stopShot(shooter, shot)) return false;
+            // quien le esta pegando, aunque el golpe no llegue a entrar
+            if (source.getEntity() instanceof ServerPlayer hitter) boss.hitters.put(hitter.getUUID(), boss.age);
+            if (boss.mode == Mode.SHOCK) return false;
+            // mientras se aparta, los golpes no le alcanzan
+            if (boss.mode == Mode.EVADE && boss.t < 10 && source.getDirectEntity() == source.getEntity()) return false;
+            // con el arma en guardia no le entran los proyectiles
+            if (boss.mode == Mode.BLOCK && source.getDirectEntity() != source.getEntity()) return false;
+            if (boss.mode == Mode.RUSH) return false;        // cinematica
             if (boss.mode == Mode.DESPERATION) return false;   // solo lo corta un tackle
             if (source.getEntity() instanceof ServerPlayer attacker && boss.reactToHit(attacker,
                     source.getDirectEntity() == attacker, amount)) return false;
             ((EntityAccessor) entity).tb$setInvulnerableTime(20);
-            boss.damageBoss(amount);
+            boss.lastHitBy.put(boss.attackerId(source.getEntity()), boss.age);
+            float taken = amount;
+            if (source.getEntity() instanceof ServerPlayer attacker) {
+                Adaptation.Kind kind = kind(attacker, source.getDirectEntity());
+                taken = amount * boss.adaptation.multiplier(kind);
+                boss.adapt(kind, amount / Math.max(1, boss.senses.count));   // en grupo tarda lo mismo
+                taken = boss.guard.filter(taken, boss.age, source.getDirectEntity() instanceof Projectile,
+                        boss.senses.count);
+            }
+            boss.damageBoss(taken);
             boss.revenge.hit(amount);
-            boss.flinch = true;
+            // contra un grupo no se aturde, y solo una vez cada pocos segundos
+            if (boss.senses.count < 2 && amount >= 4 && boss.age - boss.lastFlinch >= Tuning.FLINCH_COOLDOWN) {
+                boss.flinch = true;
+                boss.lastFlinch = boss.age;
+            }
             return false;
         });
 
@@ -221,6 +268,10 @@ public final class UnknownBoss {
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (current != null) current.tick();
+            // red de seguridad: nadie se queda de espectador por una cinematica cortada
+            if (++sweep % 20 == 0 && (current == null || current.rush == null)) {
+                UnknownRush.restoreLeftovers(server);
+            }
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> remove());
     }
@@ -365,17 +416,29 @@ public final class UnknownBoss {
         if (next == Mode.JUMP) {
             from = pos;
             to = target.position().subtract(forward().scale(2.75));
+            // si ahi hay un bloque o esta mucho mas abajo que el jugador, cae donde esta el
+            if (!fits(to) || fits(to.add(0, -2.5, 0))) to = target.position();
         }
     }
 
     void pose(String clip, int frame) {
         double[][] f = data.clips.get(clip)[frame];
-        for (int i = 0; i < parts.size(); i++) {
-            double[] v = f[i];
-            reshape(parts.get(i), fmt("transformation:{translation:[%.4ff,%.4ff,%.4ff],"
-                    + "left_rotation:[%.4ff,%.4ff,%.4ff,%.4ff],right_rotation:[0f,1f,0f,0f],scale:[1f,1f,1f]}",
-                    v[0], v[1], v[2], v[3], v[4], v[5], v[6]));
-        }
+        for (int i = 0; i < parts.size(); i++) posePart(parts.get(i), f[i]);
+    }
+
+    /** Coloca una pieza: v = desplazamiento (x, y, z) y cuaternion. */
+    void posePart(UUID id, double[] v) {
+        reshape(id, fmt("transformation:{translation:[%.4ff,%.4ff,%.4ff],"
+                + "left_rotation:[%.4ff,%.4ff,%.4ff,%.4ff],right_rotation:[0f,1f,0f,0f],scale:[1f,1f,1f]}",
+                v[0], v[1], v[2], v[3], v[4], v[5], v[6]));
+    }
+
+    int partCount() {
+        return parts.size();
+    }
+
+    UUID partId(int index) {
+        return parts.get(index);
     }
 
     private void tick() {
@@ -389,15 +452,26 @@ public final class UnknownBoss {
             return;
         }
         trackPlayers();
-        focus = senses.observe(AGGRO);
+        ServerPlayer seen = senses.observe(AGGRO);
+        // no cambia de victima a mitad de un ataque
+        boolean busy = mode != Mode.IDLE && mode != Mode.CHASE && mode != Mode.RECOVER && mode != Mode.HURT;
+        if (!busy || focus == null || !canFight(focus)) focus = seen;
         senses.tidy();
         ServerPlayer target = target();
         fx.tick();
+        Adaptation.Kind lost = adaptation.tick();
+        if (lost != null) run("title @a actionbar \"Unknown olvida parte de " + lost.label + "\"");
         react(target);
+        // si le cargas con una lanza mientras no esta atacando, responde con el duelo
+        if (huntWait > 0) huntWait--;
+        if (spearWait > 0) spearWait--;
+        else if (mode == Mode.IDLE || mode == Mode.CHASE) tryQte();
         switch (mode) {
             case IDLE -> {
+                settle();
                 pose("idle", age % data.clips.get("idle").length);
-                if (cooldown > 0) cooldown--;
+                cooldown = Math.max(0, cooldown - 1 - adaptation.total() / 4     // cuanto mas sabe
+                        - Math.max(0, senses.count - 1));                     // y cuantos mas hay, menos pausa
                 if (target != null && cooldown == 0) {
                     mode = Mode.CHASE;
                     t = 0;
@@ -414,6 +488,7 @@ public final class UnknownBoss {
                 }
             }
             case REVENGE -> revengeBurst();
+            case SHOCK -> shockwave();
             case QUAD -> quad();
             case EVADE -> evade(target);
             case BLOCK -> block();
@@ -497,14 +572,33 @@ public final class UnknownBoss {
             case DRILL -> 14;
             default -> 8;
         };
+        if (distance < 32 && target.onGround() && target.getY() - pos.y > 2.5) {
+            start(Mode.JUMP, target);       // subido a algo: salta a por el
+            return;
+        }
+        // disparando, huyendo o muy lejos: le cae encima
+        UUID prey = target.getUUID();
+        if (huntWait == 0 && target.onGround() && distance > 10 && (distance > 24
+                || senses.tactics.knows(prey, Tactics.Habit.RANGED)
+                || senses.tactics.knows(prey, Tactics.Habit.RETREAT))) {
+            huntWait = Tuning.HUNT_COOLDOWN;
+            start(Mode.JUMP, target);
+            return;
+        }
         if (distance < range) {
             if (attack == Mode.RUSH) groundY = pos.y;
             start(attack, target);
             nextAttack++;
+            senses.tactics.attacked(target.getUUID());   // el siguiente va a por otro
         } else {
-            Vec3 step = forward().scale(SPEED);
-            double dy = target.onGround() ? Math.max(-0.2, Math.min(0.2, target.getY() - pos.y)) : 0;
-            pos = pos.add(step.x, dy, step.z);
+            blocked = walk(forward().scale(distance > Tuning.HUNT_FROM && !target.isUsingItem()
+                    ? Tuning.HUNT_SPEED : SPEED)) ? 0 : blocked + 1;
+            settle();
+            if (blocked >= 12) {            // una pared alta: la salta
+                blocked = 0;
+                start(Mode.JUMP, target);
+                return;
+            }
             pose("run", age % data.clips.get("run").length);
         }
     }
@@ -521,21 +615,30 @@ public final class UnknownBoss {
             startDesperation();
             return;
         }
-        // en mitad de un ataque aguanta los golpes sin inmutarse
-        if (!open) return;
-        if (revenge.full() && target != null) {
+        // dos o mas pegandole a la vez: cruza los brazos y los paraliza
+        if (shockWait > 0) shockWait--;
+        else if ((open || mode == Mode.EVADE || mode == Mode.BLOCK) && ganged()) {
+            startShock();
+            return;
+        }
+        // el revenge tambien corta una guardia o una esquiva: tiene prioridad sobre la contra
+        if (revenge.full() && target != null && (open || mode == Mode.EVADE || mode == Mode.BLOCK)) {
+            counter = false;
+            arrow = null;
             revenge.spend();
             groundY = pos.y;
             start(Mode.REVENGE, target);
             return;
         }
+        // en mitad de un ataque aguanta los golpes sin inmutarse
+        if (!open) return;
         if (hit) {
             if (target != null) face(target.position());
             mode = Mode.HURT;
             t = 0;
             hurtSide++;
         }
-        if (target == null || mode == Mode.RECOVER || mode == Mode.HURT) return;
+        if (target == null || mode == Mode.RECOVER) return;
         Projectile incoming = senses.arrow();
         if (incoming != null) {
             face(incoming.position());
@@ -551,13 +654,106 @@ public final class UnknownBoss {
         }
     }
 
+    /**
+     * Proyectil a punto de hacer dano. Libre: lo para o lo esquiva siempre. Atacando: rebota la mitad.
+     * Solo entra seguro cuando esta sin aliento (RECOVER).
+     */
+    private boolean stopShot(ServerPlayer shooter, Projectile shot) {
+        if (mode == Mode.RECOVER) return false;
+        boolean free = mode == Mode.IDLE || mode == Mode.CHASE || mode == Mode.HURT;
+        boolean guarding = mode == Mode.BLOCK || mode == Mode.EVADE;
+        boolean far = shooter.position().subtract(pos).horizontalDistance() > Tuning.ARROW_FAR;
+        senses.tactics.damagedBy(shooter.getUUID(), 4);       // quien dispara pasa a ser presa
+        if (!free && !guarding && !far && Math.random() >= 0.5 + 0.12 * adaptation.level(Adaptation.Kind.ARROW)) return false;
+        adapt(Adaptation.Kind.ARROW, 5);
+        senses.tactics.observe(shooter.getUUID(), Tactics.Habit.RANGED);
+        run(fmt("particle minecraft:crit %.2f %.2f %.2f 0.2 0.2 0.2 0.3 20", shot.getX(), shot.getY(), shot.getZ()));
+        sound("item.shield.block", pos, 1.6f);
+        if (free) {
+            face(shooter.position());
+            if (Math.random() < 0.35) start(Mode.EVADE, shooter);
+            else {
+                arrow = null;
+                counter = false;
+                mode = Mode.BLOCK;
+                t = 0;
+            }
+        }
+        return true;
+    }
+
+    // ---------- moverse sin atravesar bloques ----------
+    private static final double HALF = 0.6, TALL = 2.6;
+
+    private boolean fits(Vec3 at) {
+        return level.noCollision(new AABB(at.x - HALF, at.y + 0.01, at.z - HALF, at.x + HALF, at.y + TALL, at.z + HALF));
+    }
+
+    /** Avanza chocando con los bloques: sube escalones de 1 y resbala por las paredes. */
+    private boolean walk(Vec3 step) {
+        Vec3 to = pos.add(step.x, 0, step.z);
+        if (!fits(pos) || fits(to)) {          // si ya esta metido en un bloque, que pueda salir
+            pos = to;
+            return true;
+        }
+        if (fits(pos.add(0, 1, 0)) && fits(to.add(0, 1, 0))) {
+            pos = to.add(0, 1, 0);
+            return true;
+        }
+        if (Math.abs(step.x) > 0.02 && fits(pos.add(step.x, 0, 0))) pos = pos.add(step.x, 0, 0);
+        else if (Math.abs(step.z) > 0.02 && fits(pos.add(0, 0, step.z))) pos = pos.add(0, 0, step.z);
+        return false;
+    }
+
+    /** Cae si no tiene nada debajo. */
+    private void settle() {
+        if (!fits(pos)) return;
+        for (double drop : new double[] {0.25, 0.25, 0.05, 0.05, 0.05, 0.05}) {
+            if (fits(pos.add(0, -drop, 0))) pos = pos.add(0, -drop, 0);
+        }
+    }
+
+    private UUID attackerId(Object attacker) {
+        return attacker instanceof ServerPlayer p ? p.getUUID() : body;
+    }
+
+    // ---------- adaptacion ----------
+    private static final TagKey<Item> SWORDS = TagKey.create(Registries.ITEM,
+            Identifier.fromNamespaceAndPath("minecraft", "swords"));
+    private static final TagKey<Item> AXES = TagKey.create(Registries.ITEM,
+            Identifier.fromNamespaceAndPath("minecraft", "axes"));
+
+    private static Adaptation.Kind kind(ServerPlayer attacker, Object direct) {
+        if (direct instanceof Projectile) return Adaptation.Kind.ARROW;
+        ItemStack held = attacker.getMainHandItem();
+        if (held.is(ThreadBreaker.WEAPON)) return Adaptation.Kind.THREADBREAKER;
+        if (held.is(SPEARS)) return Adaptation.Kind.SPEAR;
+        if (held.is(SWORDS)) return Adaptation.Kind.SWORD;
+        if (held.is(AXES)) return Adaptation.Kind.AXE;
+        return Adaptation.Kind.OTHER;
+    }
+
+    void adapt(Adaptation.Kind kind, float amount) {
+        if (!adaptation.absorb(kind, amount)) return;
+        run("title @a actionbar \"Unknown se adapta a " + kind.label + " (" + adaptation.level(kind) + "/"
+                + Adaptation.MAX + ")\"");
+        sound("block.bell.use", pos, 0.5f);
+        sound("block.beacon.power_select", pos, 0.7f);
+        // anillo dorado que gira sobre su cabeza
+        fx.play("fx_ring_gold", pos.add(0, 3.4, 0), 30, yaw, age -> {
+            double s = 2.4 * Fx.out(age, 8) * Fx.fade(age, 30, 8);
+            return new double[] {s, 1, s, 0, age * 0.2, 0, 0};
+        });
+    }
+
     /** Antes de recibir un golpe: true si lo evita. */
     private boolean reactToHit(ServerPlayer attacker, boolean melee, float amount) {
         UUID id = attacker.getUUID();
         boolean back = senses.behind(attacker.position());
         senses.tactics.observe(id, !melee ? Tactics.Habit.RANGED : back ? Tactics.Habit.BACK : Tactics.Habit.MELEE);
         boolean free = mode == Mode.IDLE || mode == Mode.CHASE || mode == Mode.HURT;
-        if (melee && free && back && senses.tactics.roll(Tactics.Reaction.EVADE)) {
+        if (melee && free && senses.tactics.dodge(id, age, back, 0.08f * adaptation.level(kind(attacker, attacker)))) {
+            punish = ++dodges % 2 == 0;      // cada dos esquivas, contraataca
             start(Mode.EVADE, attacker);
             return true;
         }
@@ -582,15 +778,21 @@ public final class UnknownBoss {
     // ---------- esquiva, parada y lanzamiento ----------
     private void evade(ServerPlayer target) {
         pose("evade", Math.min(t, length("evade") - 1));
-        if (t < 8) pos = pos.add(step);
+        if (t < 8) walk(step);
         if (t == 0) {
             sound("entity.breeze.jump", pos, 1.3f);
             shockRing(pos, "fx_ring", 3);
         }
         if (t == 8 && target != null) face(target.position());
         if (t++ >= length("evade") - 1) {
-            mode = Mode.CHASE;
-            t = 0;
+            boolean strikeBack = punish && target != null
+                    && target.position().subtract(pos).horizontalDistance() < 6;
+            punish = false;
+            if (strikeBack) start(Mode.QUAD, target);
+            else {
+                mode = Mode.CHASE;
+                t = 0;
+            }
         }
     }
 
@@ -681,7 +883,7 @@ public final class UnknownBoss {
         }
         if (target != null && ((t >= 6 && t < 11) || (t >= 15 && t < 20) || (t >= 26 && t < 32) || (t >= 41 && t < 50))) {
             double gap = target.position().subtract(pos).horizontalDistance() - 1.9;
-            if (gap > 0) pos = pos.add(forward().scale(Math.min(0.22, gap)));
+            if (gap > 0) walk(forward().scale(Math.min(0.22, gap)));
         }
         if (t == Tuning.QUAD_WINDOWS[0][0]) slashArc("fx_slash", 1.7, 5.0, -0.5, 1.0, -0.9, 1.6);
         if (t == Tuning.QUAD_WINDOWS[1][0]) slashArc("fx_slash", 1.7, 5.0, -0.5, -1.0, 0.9, -1.6);
@@ -779,7 +981,7 @@ public final class UnknownBoss {
         // avanza con cada golpe, sin atravesar al jugador
         if (target != null && ((t >= 8 && t < 13) || (t >= 23 && t < 31) || (t >= 45 && t < 57))) {
             double gap = target.position().subtract(pos).horizontalDistance() - 2.0;
-            if (gap > 0) pos = pos.add(forward().scale(Math.min(t >= 45 ? 0.4 : 0.55, gap)));
+            if (gap > 0) walk(forward().scale(Math.min(t >= 45 ? 0.4 : 0.55, gap)));
         }
         if (t >= 8 && t <= 16 || t >= 23 && t <= 33 || t >= 54 && t <= 59) trail("basic", Math.min(t, length("basic") - 1));
 
@@ -879,7 +1081,7 @@ public final class UnknownBoss {
         if (t >= 41 && t < 60 && tryQte()) return;
         if (t >= 52 && t < 60 && target != null) {
             double gap = target.position().subtract(pos).horizontalDistance() - 2.4;
-            if (gap > 0) pos = pos.add(forward().scale(Math.min(0.6, gap)));
+            if (gap > 0) walk(forward().scale(Math.min(0.6, gap)));
         }
         if (t == 57 || t == 61 || t == 65 || t == 69) {
             hitThisSwing.clear();
@@ -920,7 +1122,7 @@ public final class UnknownBoss {
                 hitThisSwing.clear();
                 return;
             }
-            pos = pos.add(forward().scale(Math.min(CHARGE_SPEED, gap)));
+            walk(forward().scale(Math.min(CHARGE_SPEED, gap)));
         }
         t++;
     }
@@ -928,7 +1130,7 @@ public final class UnknownBoss {
     /** Jugador con lanza cargada que corre hacia el jefe: empieza el duelo. */
     private boolean tryQte() {
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (!canFight(p) || !p.isUsingItem() || !p.getUseItem().is(SPEARS)) continue;
+            if (!canFight(p) || !p.isUsingItem() || !p.getUseItem().is(QTE_SPEARS)) continue;
             Vec3 toBoss = pos.subtract(p.position());
             double distance = toBoss.horizontalDistance();
             if (distance > 7 || distance < 0.5 || Math.abs(toBoss.y) > 2.5) continue;
@@ -973,6 +1175,7 @@ public final class UnknownBoss {
         if (qte == null) return;
         qte.finish();
         qte = null;
+        spearWait = SPEAR_WAIT;
         cooldown = PAUSE * 2;
     }
 
@@ -1024,6 +1227,10 @@ public final class UnknownBoss {
     private void die() {
         run(fmt("particle minecraft:explosion_emitter %.2f %.2f %.2f", pos.x, pos.y + 1, pos.z));
         sound("entity.wither.death", pos, 0.8f);
+        if (Math.random() < Tuning.WEAPON_DROP_CHANCE) {
+            run(fmt("summon minecraft:item %.3f %.3f %.3f {Item:{id:\"threadbreaker:threadbreaker\",count:1}}",
+                    pos.x, pos.y + 1, pos.z));
+        }
         remove();
     }
 
@@ -1105,6 +1312,12 @@ public final class UnknownBoss {
         Vec3 toBoss = pos.subtract(p.position());
         Vec3 look = p.getLookAngle();
         if (p.isBlocking() && look.x * toBoss.x + look.z * toBoss.z > 0) {
+            if (adaptation.level(Adaptation.Kind.SHIELD) >= 2) {      // ya sabe romper la guardia
+                run(fmt("damage %s %.1f minecraft:magic", p.getUUID(), damage * 0.5f));
+                sound("item.shield.break", p.position(), 0.8f);
+                return;
+            }
+            adapt(Adaptation.Kind.SHIELD, 1);
             if (mode == Mode.THROW) {     // la espada lanzada se para sin cortar nada mas
                 sound("item.shield.block", p.position(), 1f);
                 return;
@@ -1227,11 +1440,149 @@ public final class UnknownBoss {
     }
 
     private void stun(ServerPlayer p) {
+        stun(p, STUN);
+    }
+
+    private void stun(ServerPlayer p, int ticks) {
         stunned.put(p.getUUID(), p.position());
-        stunEnd.put(p.getUUID(), age + STUN);
-        p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, STUN, 6));
-        p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, STUN, 4));
-        sendStun(p.getId(), STUN, 0);
+        stunEnd.put(p.getUUID(), age + ticks);
+        p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, ticks, 6));
+        p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, ticks, 4));
+        sendStun(p.getId(), ticks, 0);
+    }
+
+    // ---------- onda de choque contra grupos ----------
+    // clip "shock": brazos cruzados en X y apertura en este tick
+    private static final int SHOCK_RELEASE = 28;
+
+    private boolean ganged() {
+        hitters.values().removeIf(when -> age - when > Tuning.SHOCK_WINDOW);
+        return hitters.size() >= 2;
+    }
+
+    private void startShock() {
+        hitters.clear();
+        shockWait = Tuning.SHOCK_COOLDOWN;
+        shockY = pos.y;
+        counter = false;
+        arrow = null;
+        drill(false);
+        mode = Mode.SHOCK;
+        t = 0;
+        sound("entity.warden.sonic_charge", pos, 1.2f);
+    }
+
+    private void shockwave() {
+        pose("shock", Math.min(t, length("shock") - 1));
+        // levita mientras carga y cae de golpe al soltarlo
+        double lift = t < SHOCK_RELEASE ? 1.5 * Fx.out(t, 24) : 1.5 * Math.max(0, 1 - (t - SHOCK_RELEASE + 1) / 3.0);
+        pos = new Vec3(pos.x, shockY + lift, pos.z);
+        Vec3 chest = pos.add(0, 1.6, 0);
+        if (t < SHOCK_RELEASE) charge(chest);
+        if (t == SHOCK_RELEASE) release(chest);
+        if (++t >= length("shock")) {
+            pos = new Vec3(pos.x, shockY, pos.z);
+            mode = Mode.IDLE;
+            cooldown = 10;                // sin piedad: ataca mientras siguen quietos
+        }
+    }
+
+    /** El aviso: todo se oscurece, laten corazones y la energia negra y roja se le echa encima. */
+    private void charge(Vec3 chest) {
+        double u = t / (double) SHOCK_RELEASE;
+        if (t == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (canFight(p) && p.position().subtract(pos).horizontalDistance() <= Tuning.SHOCK_RADIUS) {
+                    run("effect give " + p.getUUID() + " minecraft:darkness 3 0 true");
+                }
+            }
+            sound("entity.wither.ambient", chest, 0.5f);
+        }
+        if (t % Math.max(3, 9 - t / 4) == 0) sound("entity.warden.heartbeat", chest, 0.7f + (float) u);
+        // circulo rojo que se cierra sobre el
+        if (t % 7 == 0) {
+            Vec3 floor = new Vec3(pos.x, shockY + 0.15, pos.z);
+            fx.play("fx_ring_red", floor, 10, 0, age -> {
+                double s = Math.max(0.05, Tuning.SHOCK_RADIUS * 2 * (1 - Fx.out(age, 9)));
+                return new double[] {s, 1, s, 0, -age * 0.2, 0, 0};
+            });
+        }
+        // jirones que caen hacia el pecho
+        for (int i = 0; i < 6; i++) {
+            double a = i * Math.PI / 3 + t * 0.35, r = 4.5 * (1 - (t % 9) / 9.0) + 0.4;
+            Vec3 at = chest.add(Math.cos(a) * r, Math.sin(i * 2.1 + t * 0.2) * 1.4, Math.sin(a) * r);
+            run(fmt("particle minecraft:dust{color:[0.6f,0.0f,0.05f],scale:2.2f} %.2f %.2f %.2f 0.08 0.08 0.08 0 3 force",
+                    at.x, at.y, at.z));
+            run(fmt("particle minecraft:squid_ink %.2f %.2f %.2f 0.05 0.05 0.05 0.01 2 force", at.x, at.y, at.z));
+        }
+        if (t > 10 && t % 3 == 0) {
+            double turn = Math.random() * Math.PI * 2;
+            double size = 1.2 + 2.6 * u;
+            fx.play("black_bolt_" + (t / 3 % 2), chest, 3, (float) (turn * 57), age ->
+                    new double[] {size, size, size, 0, turn, 0, 0});
+        }
+    }
+
+    private void release(Vec3 chest) {
+        flash(chest, "0xF0A00018");
+        sound("entity.warden.sonic_boom", chest, 0.6f);
+        sound("entity.warden.roar", chest, 0.6f);
+        sound("entity.lightning_bolt.thunder", chest, 0.5f);
+        Vec3 floor = new Vec3(pos.x, shockY, pos.z);
+        double size = Tuning.SHOCK_RADIUS * 2;
+        fx.play("fx_flare_red", chest, 14, yaw, age -> {
+            double s = 14 * Fx.out(age, 3) * Fx.fade(age, 14, 9);
+            return new double[] {s, s, s, -s / 2, age * 0.3, 0, 0};
+        });
+        fx.play("black_bolt_0", chest, 16, yaw, age -> {
+            double s = 3 + 9 * Fx.out(age, 4) * Fx.fade(age, 16, 10);
+            return new double[] {s, s, s, 0, (age / 2) * 1.9, 0, 0};
+        });
+        for (int k = 0; k < 3; k++) {
+            int delay = k * 3;
+            fx.play(k == 1 ? "fx_ring" : "fx_ring_red", floor.add(0, 0.2 + k * 0.5, 0), 16 + delay, 0, age -> {
+                double s = 0.05 + size * Fx.out(age - delay, 12) * Fx.fade(age, 16 + delay, 4);
+                return new double[] {s, 1, s, 0, age * 0.1, 0, 0};
+            });
+        }
+        // columnas negras que revientan en el borde: hasta donde llega
+        for (int i = 0; i < 12; i++) {
+            double a = i * Math.PI / 6;
+            Vec3 edge = floor.add(Math.cos(a) * (Tuning.SHOCK_RADIUS - 0.5), 0, Math.sin(a) * (Tuning.SHOCK_RADIUS - 0.5));
+            fx.play("fx_beam_dark", edge, 22, 0, age -> {
+                double h = 9 * Fx.out(age - 4, 6), w = 1.6 * Fx.fade(age, 22, 12);
+                return new double[] {w, Math.max(0.05, h), w, h / 2, age * 0.3, 0, 0};
+            });
+        }
+        // rayos negros que recorren el suelo
+        for (int i = 0; i < 9; i++) {
+            double a = i * Math.PI * 2 / 9 + 0.3, r = 3.5 + (i % 3) * 3;
+            Vec3 at = floor.add(Math.cos(a) * r, 1.2, Math.sin(a) * r);
+            fx.play("black_bolt_" + (i % 2), at, 14, (float) (a * 57), age -> {
+                double s = 3.2 * Fx.out(age - 2, 3) * Fx.fade(age, 14, 8);
+                return new double[] {s, s, s, 0, (age / 2) * 2.3, 0, 0};
+            });
+        }
+        for (int i = 0; i < 16; i++) {
+            double a = i * Math.PI / 8;
+            for (double r = 1.5; r <= Tuning.SHOCK_RADIUS; r += 1.3) {
+                Vec3 at = floor.add(Math.cos(a) * r + (Math.random() - 0.5), 0.3 + Math.random() * 1.6,
+                        Math.sin(a) * r + (Math.random() - 0.5));
+                run(fmt("particle minecraft:dust{color:[0.7f,0.0f,0.05f],scale:2.5f} %.2f %.2f %.2f 0.2 0.3 0.2 0 3 force",
+                        at.x, at.y, at.z));
+                if (((int) (r * 2) + i) % 2 == 0) {
+                    run(fmt("particle minecraft:sculk_soul %.2f %.2f %.2f 0.1 0.1 0.1 0.04 1 force", at.x, at.y, at.z));
+                }
+            }
+        }
+        run(fmt("particle minecraft:explosion_emitter %.2f %.2f %.2f 0 0 0 0 1 force", pos.x, shockY + 1, pos.z));
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Vec3 away = p.position().subtract(floor);
+            if (canFight(p) && away.horizontalDistance() <= Tuning.SHOCK_RADIUS && Math.abs(away.y) < 6) {
+                stun(p, Tuning.SHOCK_STUN);
+                run("effect give " + p.getUUID() + " minecraft:darkness 5 0 true");
+            }
+        }
     }
 
     void sendStun(int entityId, int ticks, int pose) {
@@ -1243,7 +1594,7 @@ public final class UnknownBoss {
     private void holdStunned() {
         stunned.forEach((id, at) -> {
             ServerPlayer p = server.getPlayerList().getPlayer(id);
-            if (p == null || !p.isAlive() || age >= stunEnd.get(id)) return;
+            if (p == null || !p.isAlive() || p.isSpectator() || age >= stunEnd.get(id)) return;
             if (p.position().distanceToSqr(at) > 0.01) {
                 run(fmt("tp %s %.3f %.3f %.3f", id, at.x, at.y, at.z));
             }

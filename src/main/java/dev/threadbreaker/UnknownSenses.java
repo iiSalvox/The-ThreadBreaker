@@ -17,6 +17,7 @@ final class UnknownSenses {
     final Tactics tactics = new Tactics(new Random());
     private final UnknownBoss boss;
     private final Random random = new Random();
+    int count;                                          // jugadores a la vista
     private final Set<UUID> seen = new HashSet<>();     // cada proyectil se decide una vez
     private final Map<UUID, Integer> retreating = new HashMap<>();
 
@@ -44,6 +45,7 @@ final class UnknownSenses {
             retreating.put(id, ticks);
             threats.put(id, tactics.threat(id, distance, behind(p.position())));
         }
+        count = threats.size();
         if (threats.isEmpty()) return null;
         return boss.player(tactics.choose(threats));
     }
@@ -89,7 +91,7 @@ final class UnknownSenses {
             tactics.observe(owner.getUUID(), Tactics.Habit.RANGED);
             Vec3 to = boss.pos.add(0, 1.3, 0).subtract(a.position());
             double ticks = to.dot(v) / v.lengthSqr();                       // hasta el punto mas cercano
-            if (ticks < 3 || ticks > 20) continue;                          // no le da tiempo o queda lejos
+            if (ticks < 1 || ticks > 20) continue;                          // no le da tiempo o queda lejos
             if (to.subtract(v.scale(ticks)).length() > 1.6) continue;       // va a fallar
             if (tactics.roll(Tactics.Reaction.ARROW)) return a;
         }

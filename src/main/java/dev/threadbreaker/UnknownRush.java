@@ -1,198 +1,241 @@
 package dev.threadbreaker;
 
+import com.google.gson.Gson;
 import dev.threadbreaker.mixin.EntityAccessor;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Combo largo del jefe sobre un jugador real.
- * Parte A: dos tajos, slapshot, salto y remate. El jugador queda libre al levantarse.
- * Persecucion: el jefe corre; si el jugador escapa de la patada, el combo termina.
- * Parte B: roundhouse, punos, rafaga, bofetada y golpe de rayo negro.
+ * Combo largo del rayo negro, como cinematica e imposible de esquivar.
+ *
+ * Mientras dura, el jugador pasa a espectador y mira por una camara que sigue la pista grabada
+ * en unknown_cinematic.json; en la escena le sustituye un muneco. Al terminar recupera su modo
+ * de juego, aparece donde cayo el muneco y recibe el dano.
+ *
+ * Coordenadas de la escena: +z hacia delante desde el jefe, el jugador empieza en z = 2.5.
  */
 final class UnknownRush {
     // Dano sin armadura. Solo el golpe final puede matar.
-    private static final float SLASH = 1f, SLAPSHOT = 1f, SMASH = 1f, GROUND = 1f;
-    private static final float KICK = 2f, PUNCH = 0.4f, FINISHER = 5f;
+    private static final float HITS = 12.8f, FINISHER = 5f;
 
-    // Ticks dentro de cada parte (salen de la cinematica, 20 ticks = 1 s)
-    private static final int SLASH_1 = 7, SLASH_2 = 14, LAUNCH = 29, AIR_HIT = 46, IMPACT = 51, RELEASE_A = 71;
-    private static final int KICK_HIT = 8, FINAL_HIT = 129, RELEASE_B = 152;
-    private static final int[] PUNCHES = {28, 35, 42, 47, 52, 61, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96, 105};
+    private static final int PREP = 3;              // ticks para que el cliente reciba la camara
+    private static final double VICTIM_START = 2.5;
+    private static final String TAG = "tb_cine", ADVENTURE = "tb_cine_adv";
 
-    private enum Stage { APPROACH, A, CHASE, B }
+    private static final class Data {
+        List<String> parts;
+        double[][][] frames;      // [tick][pieza] = x, y, z, cuaternion
+        double[][] camera;        // x, y, z, yaw, pitch, 1 = corte de plano
+        double[][] hits;          // tick, x, y, z, tamano
+        double[][] charge;        // tick, x, y, z, tamano
+        int finalHit;
+        double[] bossEnd;
+        double[] victimEnd;
+    }
+
+    private static Data data;
+
+    static void load() {
+        try (Reader in = new InputStreamReader(UnknownRush.class.getResourceAsStream(
+                "/data/threadbreaker/unknown_cinematic.json"), StandardCharsets.UTF_8)) {
+            data = new Gson().fromJson(in, Data.class);
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo leer unknown_cinematic.json", e);
+        }
+    }
+
+    /**
+     * Devuelve su modo de juego a quien se quedo dentro de una cinematica (desconexion, cierre).
+     * Solo se puede llamar cuando no hay ninguna en marcha.
+     */
+    static void restoreLeftovers(MinecraftServer server) {
+        for (String command : new String[] {
+                "execute as @a[tag=" + TAG + ",tag=" + ADVENTURE + "] run gamemode adventure @s",
+                "execute as @a[tag=" + TAG + ",tag=!" + ADVENTURE + "] run gamemode survival @s",
+                "tag @a[tag=" + TAG + "] remove " + ADVENTURE,
+                "tag @a[tag=" + TAG + "] remove " + TAG}) {
+            server.getCommands().performPrefixedCommand(
+                    server.createCommandSourceStack().withSuppressedOutput(), command);
+        }
+    }
 
     private final UnknownBoss boss;
     private final UUID targetId;
-    private final List<UUID> bolts = new ArrayList<>();
-    private Stage stage = Stage.APPROACH;
-    private Vec3 origin;
-    private Vec3 dir;
-    private int t;
+    private final List<UUID> dummy = new ArrayList<>();
+    private final Vec3 origin;
+    private final float yaw;
+    private final double sin, cos;
+    private UUID camera;
+    private UUID bolt;
+    private int t = -PREP;
+    private boolean started;
+    private boolean finished;
 
     UnknownRush(UnknownBoss boss, ServerPlayer target) {
         this.boss = boss;
         this.targetId = target.getUUID();
+        boss.face(target.position());
+        this.yaw = boss.yaw;
+        this.sin = Math.sin(Math.toRadians(yaw));
+        this.cos = Math.cos(Math.toRadians(yaw));
+        this.origin = target.position().subtract(at(0, 0, VICTIM_START, Vec3.ZERO));
     }
 
-    /** Devuelve false cuando el combo ha terminado o se ha cortado. */
+    private Vec3 at(double x, double y, double z, Vec3 from) {
+        return from.add(x * cos - z * sin, y, x * sin + z * cos);
+    }
+
+    private Vec3 at(double x, double y, double z) {
+        return at(x, y, z, origin);
+    }
+
+    /** Ejecuta un comando como el jugador: asi @s vale donde Minecraft solo admite jugadores. */
+    private void asTarget(String command) {
+        boss.run("execute as " + targetId + " run " + command);
+    }
+
+    private void start() {
+        started = true;
+        boss.pos = origin;
+        boss.run("tag " + targetId + " add " + TAG);
+        asTarget("execute if entity @s[gamemode=adventure] run tag @s add " + ADVENTURE);
+        asTarget("gamemode spectator @s");
+        for (int i = 0; i < data.parts.size(); i++) {
+            String part = data.parts.get(i);
+            if (part.startsWith("dummy_")) {
+                dummy.add(boss.display(part, origin, UnknownBoss.transform(0, 1, 0, 1, 1, 1)));
+                boss.teleport(dummy.get(dummy.size() - 1), origin, yaw);
+            }
+        }
+        camera = boss.display("empty", at(data.camera[0][0], data.camera[0][1], data.camera[0][2]),
+                UnknownBoss.transform(0, 0, 0, 1, 1, 1));
+        pose(0);
+        film(0);
+    }
+
+    /** Devuelve false cuando ha terminado. */
     boolean tick() {
         ServerPlayer p = boss.player(targetId);
-        if (p == null || !boss.canFight(p)) return false;
-        return switch (stage) {
-            case APPROACH -> approach(p, 2.2, "run", Stage.A);
-            case A -> partA(p);
-            case CHASE -> approach(p, 2.0, "run_back", Stage.B);
-            case B -> partB(p);
-        };
+        if (p == null || !p.isAlive()) return false;
+        if (!started) start();
+        int frame = Math.max(0, Math.min(t, data.frames.length - 1));
+        boss.pos = origin;          // las poses ya llevan el desplazamiento
+        boss.yaw = yaw;
+        pose(frame);
+        film(frame);
+        // cada tick: si pulsa agacharse para salir de la camara, vuelve a ella
+        if (t > -PREP + 1) asTarget("spectate " + camera + " @s");
+        if (t >= 0) effects(p, frame);
+        if (++t < data.frames.length) return true;
+        release(true);
+        return false;
     }
 
-    void finish() {
-        bolts.forEach(boss::kill);
-        bolts.clear();
+    private void pose(int frame) {
+        double[][] f = data.frames[frame];
+        int piece = 0, puppet = 0;
+        for (int i = 0; i < data.parts.size(); i++) {
+            String part = data.parts.get(i);
+            double[] v = f[i];
+            if (part.startsWith("dummy_")) boss.posePart(dummy.get(puppet++), v);
+            else if (piece < boss.partCount()) boss.posePart(boss.partId(piece++), v);
+        }
+    }
+
+    private void film(int frame) {
+        double[] c = data.camera[frame];
+        Vec3 to = at(c[0], c[1], c[2]);
+        boolean cut = c[5] != 0;                       // un corte salta, el resto se desliza
+        boss.run("data merge entity " + camera + " {teleport_duration:" + (cut ? 0 : 1) + "}");
+        boss.run(UnknownBoss.fmt("tp %s %.3f %.3f %.3f %.2f %.2f",
+                camera, to.x, to.y, to.z, yaw + c[3], c[4]));
+    }
+
+    private void effects(ServerPlayer p, int frame) {
+        if (frame == 4) {
+            asTarget("title @s times 8 30 10");
+            asTarget("title @s title \"U N K N O W N\"");
+        }
+        Vec3 forward = new Vec3(-sin, 0, cos);
+        for (double[] h : data.hits) {
+            if ((int) h[0] != frame) continue;
+            Vec3 point = at(h[1], h[2], h[3]);
+            boss.ring(point, forward, h[4] * 0.6);
+            boss.run(UnknownBoss.fmt("particle minecraft:crit %.2f %.2f %.2f 0.25 0.25 0.25 0.4 %d force",
+                    point.x, point.y, point.z, (int) (10 * h[4])));
+            boss.sound(h[4] >= 1.6 ? "item.mace.smash_ground_heavy" : "entity.player.attack.strong", point, 0.9f);
+        }
+        for (double[] c : data.charge) {
+            if ((int) c[0] != frame) continue;
+            Vec3 point = at(c[1], c[2], c[3]);
+            if (bolt == null) {
+                bolt = boss.display("black_bolt_0", point, UnknownBoss.transform(0, 0, 0, 0.1, 0.1, 0.1));
+            }
+            boss.teleport(bolt, point, frame * 47 % 360);
+            boss.reshape(bolt, UnknownBoss.transform(0, 0, 0, c[4], c[4], c[4]));
+        }
+        int since = frame - data.finalHit;
+        if (since == 0) {
+            Vec3 point = bolt == null ? p.position() : at(0, 1.4, 5.5);
+            boss.flash(point, "0xC07020C0");
+            boss.sound("entity.lightning_bolt.thunder", point, 0.6f);
+            boss.sound("entity.generic.explode", point, 0.6f);
+        }
+        if (bolt != null && since >= 0) {
+            if (since >= 24) {
+                boss.kill(bolt);
+                bolt = null;
+            } else {
+                double size = since < 4 ? 1 + since : 5 - (since - 4) * 0.2;
+                boss.reshape(bolt, UnknownBoss.transform(0, 0, 0, size, size, size));
+                if (since % 2 == 0) {
+                    boss.run("data merge entity " + bolt + " {" + UnknownBoss.item("black_bolt_" + since / 2 % 2) + "}");
+                }
+            }
+        }
+    }
+
+    /** Recoge la escena y devuelve al jugador; con damage = true ha llegado al final. */
+    private void release(boolean damage) {
+        if (finished || !started) return;
+        finished = true;
+        dummy.forEach(boss::kill);
+        dummy.clear();
+        if (camera != null) boss.kill(camera);
+        if (bolt != null) boss.kill(bolt);
+        camera = null;
+        bolt = null;
+        if (damage) boss.pos = at(data.bossEnd[0], data.bossEnd[1], data.bossEnd[2]);
         ServerPlayer p = boss.player(targetId);
-        if (p != null) boss.sendStun(p.getId(), 0, 0);
-    }
-
-    private boolean approach(ServerPlayer p, double range, String clip, Stage next) {
-        boss.face(p.position());
-        Vec3 offset = p.position().subtract(boss.pos);
-        if (offset.horizontalDistance() > range) {
-            boss.pos = boss.pos.add(boss.forward().scale(0.42));
-            boss.pose(clip, t % 10);
-            return t++ < 100;
-        }
-        stage = next;
-        t = 0;
-        dir = boss.forward();
-        anchor(p, next == Stage.A ? "rush_a" : "rush_b", 0);
-        return true;
-    }
-
-    /** Coloca la escena para que el jugador de la animacion coincida con el real. */
-    private void anchor(ServerPlayer p, String path, int frame) {
-        double x = boss.path(path, frame)[2];
-        origin = new Vec3(p.getX() - dir.x * x, boss.pos.y, p.getZ() - dir.z * x);
-    }
-
-    private Vec3 at(double forward, double up) {
-        return origin.add(dir.x * forward, up, dir.z * forward);
-    }
-
-    private boolean connects(ServerPlayer p) {
-        Vec3 offset = p.position().subtract(boss.pos);
-        Vec3 look = p.getLookAngle();
-        boolean shielded = p.isBlocking() && look.x * offset.x + look.z * offset.z < 0;   // solo de frente
-        return offset.horizontalDistance() <= 3.5 && Math.abs(offset.y) < 2.5 && !shielded;
-    }
-
-    private void move(String path, int frame) {
-        double[] v = boss.path(path, frame);
-        boss.pos = at(v[0], v[1]);
-    }
-
-    private void hold(ServerPlayer p, String path, int frame) {
-        double[] v = boss.path(path, frame);
-        Vec3 to = at(v[2], v[3]);
-        boss.run(UnknownBoss.fmt("tp %s %.3f %.3f %.3f", targetId, to.x, to.y, to.z));
+        if (p == null) return;                     // se restaura cuando vuelva a entrar
+        asTarget("execute if entity @s[tag=" + ADVENTURE + "] run gamemode adventure @s");
+        asTarget("execute if entity @s[tag=!" + ADVENTURE + "] run gamemode survival @s");
+        boss.run("tag " + targetId + " remove " + ADVENTURE);
+        boss.run("tag " + targetId + " remove " + TAG);
+        Vec3 land = damage ? at(data.victimEnd[0], data.victimEnd[1], data.victimEnd[2])
+                : at(0, 0, VICTIM_START);
+        boss.run(UnknownBoss.fmt("tp %s %.3f %.3f %.3f %.2f 0", targetId, land.x, land.y, land.z, yaw + 180));
         p.fallDistance = 0;
-    }
-
-    private boolean partA(ServerPlayer p) {
-        move("rush_a", t);
-        boss.pose("rush_a", t);
-        if (t == SLASH_1) {
-            if (!connects(p)) return false;   // esquivado o bloqueado
-            anchor(p, "rush_a", t);
-        }
-        if (t >= SLASH_1 && t <= RELEASE_A) hold(p, "rush_a", t);
-        if (t == SLASH_1 || t == SLASH_2) strike(p, SLASH, "sweep_attack", "entity.player.attack.sweep");
-        if (t == LAUNCH) strike(p, SLAPSHOT, "crit", "entity.player.attack.knockback");
-        if (t == AIR_HIT) strike(p, SMASH, "sweep_attack", "entity.player.attack.strong");
-        if (t == IMPACT) {
-            strike(p, GROUND, "explosion", "item.mace.smash_ground_heavy");
-            boss.sendStun(p.getId(), RELEASE_A - IMPACT, 1);
-        }
-        if (++t >= boss.length("rush_a")) {
-            stage = Stage.CHASE;
-            t = 0;
-        }
-        return true;
-    }
-
-    private boolean partB(ServerPlayer p) {
-        move("rush_b", t);
-        boss.pose("rush_b", t);
-        if (t == KICK_HIT) {
-            if (!connects(p)) return false;
-            anchor(p, "rush_b", t);
-            strike(p, KICK, "crit", "entity.player.attack.crit");
-        }
-        if (t >= KICK_HIT && t <= RELEASE_B) hold(p, "rush_b", t);
-        for (int punch : PUNCHES) {
-            if (t == punch) strike(p, PUNCH, "crit", "entity.player.attack.strong");
-        }
-        // carga del rayo en el puno
-        if (t >= FINAL_HIT - 18 && t < FINAL_HIT) {
-            Vec3 fist = boss.pos.add(dir.x * 0.6, 1.4, dir.z * 0.6);
-            boss.run(UnknownBoss.fmt("particle minecraft:reverse_portal %.2f %.2f %.2f 0.15 0.15 0.15 0.03 8",
-                    fist.x, fist.y, fist.z));
-        }
-        if (t == FINAL_HIT) {
-            blackFlash(p);
-            boss.ring(p.position().add(0, 1.2, 0), dir, 1.4);
-            boss.sendStun(p.getId(), RELEASE_B - FINAL_HIT, 1);
-        }
-        if (t > FINAL_HIT && t <= FINAL_HIT + 16) flicker(t - FINAL_HIT);
-        return ++t < boss.length("rush_b");
-    }
-
-    private void strike(ServerPlayer p, float damage, String particle, String sound) {
-        // los golpes intermedios dejan siempre al menos 1 de vida
-        float safe = Math.min(damage, p.getHealth() - 1f);
+        if (!damage) return;
+        float safe = Math.min(HITS, p.getHealth() - 1f);   // el combo deja al menos medio corazon
         if (safe > 0) {
             ((EntityAccessor) p).tb$setInvulnerableTime(0);
             boss.hurt(p, safe);
         }
-        Vec3 at = p.position().add(0, 1.2, 0);
-        boss.run(UnknownBoss.fmt("particle minecraft:%s %.2f %.2f %.2f 0.25 0.25 0.25 0 %d",
-                particle, at.x, at.y, at.z, particle.equals("crit") ? 12 : 1));
-        boss.run(UnknownBoss.fmt("playsound minecraft:%s hostile @a %.2f %.2f %.2f 1 0.9", sound, at.x, at.y, at.z));
-        if (damage >= 1f) boss.ring(at, dir, 0.7);
-    }
-
-    private Vec3 flashAt;
-
-    private void blackFlash(ServerPlayer p) {
-        flashAt = p.position().add(0, 1.2, 0);
         ((EntityAccessor) p).tb$setInvulnerableTime(0);
         boss.hurt(p, FINISHER);
-        bolts.add(boss.display("black_bolt_0", flashAt, UnknownBoss.transform(0, 0, 0, 0.5, 0.5, 0.5)));
         boss.run("effect give " + targetId + " minecraft:darkness 2 0 true");
-        boss.run(UnknownBoss.fmt("particle minecraft:squid_ink %.2f %.2f %.2f 0.3 0.3 0.3 0.4 60",
-                flashAt.x, flashAt.y, flashAt.z));
-        boss.run(UnknownBoss.fmt("playsound minecraft:entity.lightning_bolt.thunder hostile @a %.2f %.2f %.2f 2 0.6",
-                flashAt.x, flashAt.y, flashAt.z));
-        boss.run(UnknownBoss.fmt("playsound minecraft:entity.generic.explode hostile @a %.2f %.2f %.2f 1.5 0.6",
-                flashAt.x, flashAt.y, flashAt.z));
+        boss.sendStun(p.getId(), 30, 1);
     }
 
-    private void flicker(int age) {
-        if (bolts.isEmpty()) return;
-        if (age == 16) {
-            bolts.forEach(boss::kill);
-            bolts.clear();
-            return;
-        }
-        UUID bolt = bolts.get(0);
-        double size = age < 4 ? 0.5 + age : 4.5 - (age - 4) * 0.25;
-        boss.reshape(bolt, UnknownBoss.transform(0, 0, 0, size, size, size));
-        if (age % 2 == 0) {
-            boss.run("data merge entity " + bolt + " {" + UnknownBoss.item("black_bolt_" + (age / 2 % 2)) + "}");
-            boss.teleport(bolt, flashAt, age * 47 % 360);
-        }
+    void finish() {
+        release(false);
     }
 }

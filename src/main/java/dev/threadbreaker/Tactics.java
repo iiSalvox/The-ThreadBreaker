@@ -14,12 +14,18 @@ final class Tactics {
     private static final class Memory {
         final float[] habits = new float[Habit.values().length];
         float damage;
+        int lastHit = -1000;    // ritmo de sus golpes
+        int gap;
+        int rhythm;             // golpes seguidos a intervalos parecidos
+        int landed;             // golpes que le ha dado desde la ultima esquiva
     }
 
     private final Random random;
     private final Map<UUID, Memory> players = new HashMap<>();
     private final int[] wait = new int[Reaction.values().length];
     private UUID target;
+    private final Map<UUID, Integer> turns = new HashMap<>();   // cuando le toco a cada uno
+    private int turn;
     private int held;
 
     Tactics(Random random) {
@@ -55,6 +61,28 @@ final class Tactics {
         held++;
     }
 
+    /**
+     * Le llega un golpe cuerpo a cuerpo: true si lo esquiva. Cuanto mas regular es el ritmo del
+     * jugador, mejor lo lee, y nunca se traga mas de unos pocos seguidos.
+     */
+    boolean dodge(UUID id, int now, boolean behind, float bonus) {
+        Memory m = memory(id);
+        int gap = now - m.lastHit;
+        m.rhythm = gap < 80 && Math.abs(gap - m.gap) <= 6 ? m.rhythm + 1 : 0;
+        m.gap = gap;
+        m.lastHit = now;
+        float chance = Math.min(Tuning.DODGE_MAX,
+                Tuning.DODGE_BASE + Tuning.DODGE_LEARN * m.rhythm + (behind ? 0.25f : 0) + bonus);
+        boolean ready = wait[Reaction.EVADE.ordinal()] == 0;
+        if (ready && (m.landed >= Tuning.DODGE_AFTER || random.nextFloat() < chance)) {
+            m.landed = 0;
+            wait[Reaction.EVADE.ordinal()] = Tuning.EVADE_COOLDOWN;
+            return true;
+        }
+        m.landed++;
+        return false;
+    }
+
     /** Tira el dado; si sale, la reaccion queda en espera. */
     boolean roll(Reaction reaction) {
         if (wait[reaction.ordinal()] > 0) return false;
@@ -83,8 +111,21 @@ final class Tactics {
         return 20.0 / (distance + 2) + damage * 0.15 + (behind && distance < 5 ? 3 : 0);
     }
 
-    /** Elige objetivo sin saltar de uno a otro. */
+    void attacked(UUID id) {
+        turns.put(id, ++turn);
+    }
+
+    /** Solo: el de siempre. En grupo: a quien lleva mas tiempo sin atacar, para que nadie se libre. */
     UUID choose(Map<UUID, Double> threats) {
+        if (threats.size() > 1) {
+            UUID next = null;
+            for (UUID id : threats.keySet()) {
+                int mine = turns.getOrDefault(id, 0), its = next == null ? 0 : turns.getOrDefault(next, 0);
+                if (next == null || mine < its || mine == its && threats.get(id) > threats.get(next)) next = id;
+            }
+            target = next;
+            return next;
+        }
         UUID best = null;
         for (Map.Entry<UUID, Double> e : threats.entrySet()) {
             if (best == null || e.getValue() > threats.get(best)) best = e.getKey();

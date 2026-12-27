@@ -7,8 +7,9 @@ final class RevengeValue {
     private int lock;
 
     void hit(float damage) {
-        if (lock > 0 || damage < Tuning.REVENGE_MIN_HIT) return;
-        value += Math.min(damage, Tuning.REVENGE_HIT_CAP);
+        if (lock > 0 || damage <= 0) return;
+        // cada golpe cuenta, aunque sea flojo (espadazos sin recargar)
+        value += Math.max(Tuning.REVENGE_MIN_HIT, Math.min(damage, Tuning.REVENGE_HIT_CAP));
         quiet = 0;
     }
 

@@ -37,7 +37,7 @@ final class UnknownQte {
     UnknownQte(UnknownBoss boss, ServerPlayer p) {
         this.boss = boss;
         this.targetId = p.getUUID();
-        this.logic = new QteLogic(new Random(), keys(p));
+        this.logic = new QteLogic(new Random(), keys(p), boss.adaptation.level(Adaptation.Kind.DUEL));
         boss.face(p.position());
         this.dir = boss.forward();
         this.anchor = new Vec3(p.getX(), boss.pos.y, p.getZ());   // a ras de suelo
@@ -48,7 +48,7 @@ final class UnknownQte {
         boss.posePart(spear, "spear_in", 0);
         boss.drill(true);
         boss.sendStun(p.getId(), 200, PlayerPose.BRACE_ID);
-        boss.run("title " + targetId + " times 0 40 5");
+        boss.run("execute as " + targetId + " run title @s times 0 40 5");
         show();
     }
 
@@ -79,9 +79,9 @@ final class UnknownQte {
         for (int i = logic.index + 1; i < QteLogic.KEYS; i++) {
             rest.append(QteLogic.name(logic.sequence[i])).append(' ');
         }
-        boss.run("title " + targetId + " subtitle \"" + (logic.index + 1) + "/" + QteLogic.KEYS
+        boss.run("execute as " + targetId + " run title @s subtitle \"" + (logic.index + 1) + "/" + QteLogic.KEYS
                 + "   siguientes: " + rest.toString().trim() + "\"");
-        boss.run("title " + targetId + " title \"[ " + QteLogic.name(logic.sequence[logic.index]) + " ]\"");
+        boss.run("execute as " + targetId + " run title @s title \"[ " + QteLogic.name(logic.sequence[logic.index]) + " ]\"");
     }
 
     private void dust(Vec3 at) {
@@ -193,22 +193,23 @@ final class UnknownQte {
             }
         } else if (result == QteLogic.Result.WIN) {
             stage = Stage.WIN;
+            boss.adapt(Adaptation.Kind.DUEL, 1);
             t = 0;
             anchor = mine;
             flare("fx_flare", clash, 7, 12, 0.4);
             boss.flash(clash, "0x80FFFFFF");
             boss.drill(false);
             boss.sendStun(p.getId(), 44, PlayerPose.PIERCE_ID);
-            boss.run("title " + targetId + " subtitle \"\"");
-            boss.run("title " + targetId + " title \"PARRY!\"");
+            boss.run("execute as " + targetId + " run title @s subtitle \"\"");
+            boss.run("execute as " + targetId + " run title @s title \"PARRY!\"");
             boss.ring(clash, dir, 1.6);
             boss.sound("item.shield.block", clash, 0.7f);
         } else if (result == QteLogic.Result.FAIL) {
             stage = Stage.LOSE;
             removeSpear();
             t = 0;
-            boss.run("title " + targetId + " subtitle \"\"");
-            boss.run("title " + targetId + " title \"FALLASTE\"");
+            boss.run("execute as " + targetId + " run title @s subtitle \"\"");
+            boss.run("execute as " + targetId + " run title @s title \"FALLASTE\"");
             boss.sendStun(p.getId(), 60, PlayerPose.SUPINE_ID);
             anchor = mine;
             flare("fx_flare_red", clash, 6, 10, 0);
@@ -296,7 +297,7 @@ final class UnknownQte {
             if (t % 3 == 0) boss.sound("entity.player.attack.crit", floor, 0.6f);
         }
         if (t == 42) {
-            boss.run("title " + targetId + " title \"GAME OVER\"");
+            boss.run("execute as " + targetId + " run title @s title \"GAME OVER\"");
             // generic_kill ignora armadura, escudo y totem
             boss.run("damage " + targetId + " 1000000 minecraft:generic_kill by " + boss.bodyId());
             return false;

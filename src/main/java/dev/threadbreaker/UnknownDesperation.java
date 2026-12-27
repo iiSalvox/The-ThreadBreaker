@@ -24,6 +24,7 @@ final class UnknownDesperation {
     private static final double RADIUS = 1.8;
     private static final double TACKLE_RANGE = 1.9;
     private static final float TACKLE_DAMAGE = 100f;
+    private static final int TACKLE_AFTER = 400;      // 20 s de pilares antes de poder cortarlo
 
     private enum Stage { LEAP, CAST, RAIN, END, TACKLED }
 
@@ -71,7 +72,7 @@ final class UnknownDesperation {
         empty = players.isEmpty() ? empty + 1 : 0;
         if (empty > 100) return false;
 
-        if ((stage == Stage.CAST || stage == Stage.RAIN) && tackled(players)) return true;
+        if (stage == Stage.RAIN && t >= TACKLE_AFTER && tackled(players)) return true;
         tickPillars(players);
 
         switch (stage) {
@@ -106,7 +107,8 @@ final class UnknownDesperation {
                 rain(players);
                 aura();
                 if (t % 20 == 0) {
-                    boss.run("title @a actionbar \"Aguanta " + (DURATION - t) / 20 + " s o embiste a Unknown\"");
+                    boss.run("title @a actionbar \"Aguanta " + (DURATION - t) / 20 + " s"
+                            + (t >= TACKLE_AFTER ? " o embiste a Unknown" : "") + "\"");
                 }
                 if (++t >= DURATION) {
                     finale();
@@ -144,7 +146,9 @@ final class UnknownDesperation {
             boolean spear = boss.chargingSpear(p);
             if (!p.isSprinting() && !spear) continue;
             Vec3 v = boss.velocity(p);
-            if ((v.x * to.x + v.z * to.z) / distance < 0.08) continue;   // tiene que ir hacia el
+            double closing = (v.x * to.x + v.z * to.z) / distance;
+            // de frente hacia el, no de pasada mientras esquiva
+            if (closing < 0.08 || closing < 0.9 * v.horizontalDistance()) continue;
             boss.face(p.position());
             clear();
             next(Stage.TACKLED);
@@ -164,7 +168,7 @@ final class UnknownDesperation {
     private void rain(List<ServerPlayer> players) {
         if (--next > 0 || players.isEmpty()) return;
         // cada vez mas seguidos: de 14 ticks al empezar a 6 al final
-        next = 14 - 8 * t / DURATION;
+        next = Math.max(2, (14 - 8 * t / DURATION) / players.size());   // mas gente, mas pilares
         ServerPlayer p = players.get(random.nextInt(players.size()));
         Vec3 at;
         if (random.nextFloat() < 0.6f) {            // a por el jugador, adelantandose a su paso

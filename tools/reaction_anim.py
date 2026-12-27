@@ -41,6 +41,8 @@ def armed(hand, blade, pitch=0, yaw=0, low=0, fwd=0, left=None):
     fr[P.index("sword")] = [round(float(x), 4) for x in (*(hand + blade*.25), *matq(Q.swing(V(0, 1, 0), blade)))]
     return fr
 
+# +x es la izquierda del jefe, -x la derecha
+# (frame, mano, hoja, torso pitch, torso yaw, pelvis baja, avanza)
 QUAD = [
     (0,  (-.80, 1.10, .20),  (-.20, -.30, .90),  0,    0,    0,    0),
     (7,  (.15, 1.05, .70),   (.80, -.50, .35),   .22,  .50,  -.14, -.04),
@@ -102,6 +104,50 @@ def revenge():
         if 26 <= f < 40:                         # inestable
             shake = .035*sin(f*2.9)*smooth(26, 39, f)
             fr = [[round(v[0] + shake, 4), *v[1:]] for v in fr]
+        clip.append(fr)
+    return clip
+
+def shock():
+    """Clava la espada (0-8), cruza los brazos en X sobre el pecho, aguanta temblando y los abre (28)."""
+    def limb(fr, s_, hand, elbow):      # brazo con la mano en hand y el codo hacia elbow
+        up, fo = "upper" + s_, "fore" + s_
+        hu, hf = Q.HALF[up], Q.HALF[fo]
+        sh = shoulder(fr, s_)
+        e, h = Q.ik(sh, V(*hand), 2*hu, 2*hf, V(*elbow))
+        for n, a, b in ((up, sh, e), (fo, e, h)):
+            R = Q.swing(qmat(fr[P.index(n)][3:]) @ V(0, 1, 0), a - b) @ qmat(fr[P.index(n)][3:])
+            fr[P.index(n)] = [round(float(x), 4) for x in (*(a+b)/2, *matq(R))]
+    def body(hands, elbows, pitch, low):
+        fr = [list(v) for v in retarget(IDLE, dict(torso=(pitch, 0, 0), hips=(0, low, 0), head=(-pitch*.3, 0, 0),
+                                                   cape=max(0, pitch)*2.0))]
+        for s_, hand, elbow in zip("rl", hands, elbows):
+            limb(fr, s_, hand, elbow)
+        return fr
+    def planted(fr):    # la espada queda clavada a su derecha, punta abajo
+        out = [list(v) for v in fr]
+        blade = V(0, -1, 0)
+        out[P.index("sword")] = [round(float(x), 4) for x in
+                                 (*(V(-1.75, 2.05, .10) + blade*.25), *matq(Q.swing(V(0, 1, 0), blade)))]
+        return out
+    def cross(k):       # k = cuanto se encoge
+        y, d = 2.28 - .12*k, .10*k
+        return planted(body(((.80, y, .95), (-.80, y - .04, 1.12)),
+                            ((-1.05, 1.12 - d, .70), (1.05, 1.12 - d, .85)), .04 + .12*k, -.08 - .12*k))
+    wide = planted(body(((-1.75, 1.90, .15), (1.75, 1.90, .15)), ((-.95, 1.55, -.3), (.95, 1.55, -.3)), -.30, -.04))
+    clip = []
+    for f in range(52):
+        if f <= 10:
+            fr = blend(IDLE, cross(0), smooth(0, 10, f))
+        elif f <= 27:
+            fr = cross(smooth(10, 27, f))
+            shake = .03*sin(f*2.9)*smooth(10, 27, f)
+            fr = [[round(v[0] + shake, 4), *v[1:]] if i != P.index("sword") else v for i, v in enumerate(fr)]
+        elif f <= 30:
+            fr = blend(cross(1), wide, smooth(27, 30, f))
+        elif f <= 40:
+            fr = wide
+        else:
+            fr = blend(wide, IDLE, smooth(40, 51, f))
         clip.append(fr)
     return clip
 
@@ -189,7 +235,7 @@ def desperation():
     return intro, loop, out
 
 intro, loop, outro = desperation()
-data["clips"].update(quad=quad(), evade=evade(), block=block(), throw=throw(), revenge=revenge(),
+data["clips"].update(quad=quad(), evade=evade(), block=block(), throw=throw(), revenge=revenge(), shock=shock(),
                      dm_in=intro, dm_loop=loop, dm_out=outro)
 Q.ANIM.write_text(json.dumps(data, separators=(",", ":")))
-print({k: len(data["clips"][k]) for k in ("quad", "evade", "block", "throw", "revenge", "dm_in", "dm_loop", "dm_out")})
+print({k: len(data["clips"][k]) for k in ("quad", "evade", "block", "throw", "revenge", "shock", "dm_in", "dm_loop", "dm_out")})
