@@ -2,16 +2,9 @@ package dev.threadbreaker;
 
 import java.util.Random;
 import java.util.UUID;
-import net.minecraft.core.component.DataComponents;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
-import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
-import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
-import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
-import net.minecraft.resources.Identifier;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Input;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
 /** Choque lanza contra taladro. El jugador pulsa sus teclas de movimiento (WASD). */
@@ -35,10 +28,6 @@ final class UnknownQte {
     private int loopStart = INTRO;   // tick en el que arranca el bucle del forcejeo
     private int hitStart = -100;     // tick del ultimo empujon (tecla acertada)
     private final Vec3 bossStart;
-    private UUID spear;
-    private ItemStack hidden;        // lanza de la mano, invisible mientras dura el duelo
-    private Identifier hiddenModel;
-
     UnknownQte(UnknownBoss boss, ServerPlayer p) {
         this.boss = boss;
         this.targetId = p.getUUID();
@@ -47,30 +36,9 @@ final class UnknownQte {
         this.dir = boss.forward();
         this.anchor = new Vec3(p.getX(), boss.pos.y, p.getZ());   // a ras de suelo
         this.bossStart = boss.pos;
-        hide(p.getUseItem());
-        this.spear = boss.display("qte_spear", anchor, UnknownBoss.transform(0, 1.3, 0, 1, 1, 1));
-        boss.teleport(spear, anchor, boss.yaw);
-        boss.posePart(spear, "spear_in", 0);
         boss.drill(true);
         boss.sendStun(p.getId(), 200, PlayerPose.BRACE_ID);
-        show(p);
-    }
-
-    /** Solo cambia el modelo del objeto: la lanza sigue siendo la misma y se restaura despues. */
-    private void hide(ItemStack stack) {
-        hidden = stack;
-        hiddenModel = stack.get(DataComponents.ITEM_MODEL);
-        stack.set(DataComponents.ITEM_MODEL, Identifier.fromNamespaceAndPath(ThreadBreaker.MOD_ID, "empty"));
-    }
-
-    void removeSpear() {
-        if (spear != null) boss.kill(spear);
-        spear = null;
-        if (hidden != null) {
-            if (hiddenModel == null) hidden.remove(DataComponents.ITEM_MODEL);
-            else hidden.set(DataComponents.ITEM_MODEL, hiddenModel);
-        }
-        hidden = null;
+        send(p, 0);
     }
 
     private static int keys(ServerPlayer p) {
@@ -78,24 +46,14 @@ final class UnknownQte {
         return (in.forward() ? 1 : 0) | (in.left() ? 2 : 0) | (in.backward() ? 4 : 0) | (in.right() ? 8 : 0);
     }
 
-    private void show(ServerPlayer p) {
-        StringBuilder rest = new StringBuilder();
-        for (int i = logic.index + 1; i < QteLogic.KEYS; i++) {
-            rest.append(QteLogic.name(logic.sequence[i])).append(' ');
-        }
-        String key = "[ " + QteLogic.name(logic.sequence[logic.index]) + " ]";
-        String progress = (logic.index + 1) + "/" + QteLogic.KEYS + "   siguientes: " + rest.toString().trim();
-        announce(p, key, progress);
-        // copia en el chat: se ve aunque los titulos fallen o esten tapados
-        p.sendSystemMessage(Component.literal("QTE " + (logic.index + 1) + "/" + QteLogic.KEYS + ": pulsa " + key));
-    }
-
-    /** Directo al cliente del jugador, sin pasar por comandos. */
-    private static void announce(ServerPlayer p, String title, String subtitle) {
-        p.connection.send(new ClientboundSetTitlesAnimationPacket(0, 60, 5));
-        p.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(subtitle)));
-        p.connection.send(new ClientboundSetTitleTextPacket(Component.literal(title)));
-        p.connection.send(new ClientboundSetActionBarTextPacket(Component.literal(title + "   " + subtitle)));
+    /** Estado para el HUD: 0 forcejeo, 1 parry, 2 fallo, 3 game over, -1 quitar. */
+    private void send(ServerPlayer p, int state) {
+        double pressure = logic.pressure();
+        int key = state == 0 && logic.index < QteLogic.KEYS ? logic.sequence[logic.index] : 0;
+        // parte de la barra que es del jugador: sube con cada acierto y baja mientras tarda
+        double share = state == 1 ? 1 : state >= 2 ? 0
+                : Math.max(0.08, Math.min(0.92, 0.5 + 0.1 * logic.index - 0.3 * pressure));
+        ServerPlayNetworking.send(p, new QtePayload(key, logic.index, (float) share, (float) (1 - pressure), state));
     }
 
     private void dust(Vec3 at) {
@@ -155,20 +113,16 @@ final class UnknownQte {
         double sway = slide + (t < INTRO ? 0 : 0.2 * Math.sin(2 * Math.PI * loop / boss.length("lock")));
         Vec3 mine = anchor.add(dir.scale(sway));
         hold(mine);
-        boss.teleport(spear, mine, boss.yaw);
         // el jefe retrocede a su sitio mientras los dos arman el golpe
         Vec3 spot = mine.subtract(dir.scale(DISTANCE));
         boss.pos = bossStart.add(spot.subtract(bossStart).scale(Math.min(1, t / 6.0)));
         if (t < INTRO) {
             boss.pose("clash_in", t);
-            boss.posePart(spear, "spear_in", t);
         } else if (hit < boss.length("lock_hit")) {
             boss.pose("lock_hit", hit);
-            boss.posePart(spear, "spear_hit", hit);
             push = -0.22 * HIT[hit];
         } else {
             boss.pose("lock", loop);
-            boss.posePart(spear, "spear_lock", loop);
         }
         boss.drillSpin(t);
         // punto donde se tocan las puntas
@@ -200,7 +154,6 @@ final class UnknownQte {
             flare("fx_flare", clash, 4.5, 9, logic.index);
             wave("fx_ring_gold", clash, 5.5, 14, 0);
             boss.sound("block.note_block.pling", anchor, 1f + logic.index * 0.15f);
-            show(p);
             if (t >= INTRO) {   // empujon: el jefe cede y vuelve a clavarse
                 hitStart = t + 1;
                 loopStart = hitStart + boss.length("lock_hit");
@@ -215,22 +168,22 @@ final class UnknownQte {
             boss.flash(clash, "0x80FFFFFF");
             boss.drill(false);
             boss.sendStun(p.getId(), 44, PlayerPose.PIERCE_ID);
-            announce(p, "PARRY!", "");
-            p.sendSystemMessage(Component.literal("QTE: PARRY!"));
+            send(p, 1);
             boss.ring(clash, dir, 1.6);
             boss.sound("item.shield.block", clash, 0.7f);
         } else if (result == QteLogic.Result.FAIL) {
             stage = Stage.LOSE;
-            removeSpear();
             t = 0;
-            announce(p, "FALLASTE", "");
-            p.sendSystemMessage(Component.literal("QTE: FALLASTE"));
+            send(p, 2);
             boss.sendStun(p.getId(), 60, PlayerPose.SUPINE_ID);
             anchor = mine;
             flare("fx_flare_red", clash, 6, 10, 0);
             wave("fx_ring_red", clash, 7, 14, 0);
         }
-        if (stage == Stage.DUEL) t++;
+        if (stage == Stage.DUEL) {
+            send(p, 0);
+            t++;
+        }
         return true;
     }
 
@@ -238,8 +191,6 @@ final class UnknownQte {
     private boolean win(ServerPlayer p) {
         boss.pose("parried", Math.min(t, boss.length("parried") - 1));
         if (t <= 18) hold(anchor.add(dir.scale(drive(t))));
-        if (t < 34) boss.posePart(spear, "spear_pierce", t);
-        else if (spear != null) removeSpear();
         if (t == 10) {
             Vec3 chest = boss.pos.add(0, 1.4, 0);
             for (int i = 0; i <= 10; i++) {
@@ -312,7 +263,7 @@ final class UnknownQte {
             if (t % 3 == 0) boss.sound("entity.player.attack.crit", floor, 0.6f);
         }
         if (t == 42) {
-            announce(p, "GAME OVER", "");
+            send(p, 3);
             // generic_kill ignora armadura, escudo y totem
             boss.run("damage " + targetId + " 1000000 minecraft:generic_kill by " + boss.bodyId());
             return false;
@@ -322,9 +273,10 @@ final class UnknownQte {
     }
 
     void finish() {
-        removeSpear();
         boss.drill(false);
         ServerPlayer p = boss.player(targetId);
-        if (p != null) boss.sendStun(p.getId(), 0, 0);
+        if (p == null) return;
+        boss.sendStun(p.getId(), 0, 0);
+        if (stage == Stage.DUEL) send(p, -1);   // cortado a medias
     }
 }

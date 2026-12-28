@@ -257,13 +257,10 @@ public final class UnknownBoss {
             return false;
         });
 
-        // si se desconecta en pleno duelo, la lanza recupera su modelo antes de guardarse
+        // al desconectarse, el jefe se olvida de el
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             UnknownBoss boss = current;
             if (boss != null) boss.senses.forget(handler.getPlayer().getUUID());
-            if (boss != null && boss.qte != null && boss.qte.targetId.equals(handler.getPlayer().getUUID())) {
-                boss.qte.removeSpear();
-            }
         });
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
@@ -1582,6 +1579,12 @@ public final class UnknownBoss {
                 stun(p, Tuning.SHOCK_STUN);
                 run("effect give " + p.getUUID() + " minecraft:darkness 5 0 true");
             }
+        }
+    }
+
+    void sendCine(int entityId, float pitch, float lift, float hit) {
+        for (ServerPlayer viewer : server.getPlayerList().getPlayers()) {
+            ServerPlayNetworking.send(viewer, new CinePayload(entityId, pitch, lift, hit));
         }
     }
 

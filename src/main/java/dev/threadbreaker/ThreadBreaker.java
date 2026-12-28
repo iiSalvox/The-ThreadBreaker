@@ -29,6 +29,8 @@ public final class ThreadBreaker implements ModInitializer {
         Combo.register();
 
         PayloadTypeRegistry.clientboundPlay().register(StunPayload.TYPE, StunPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(QtePayload.TYPE, QtePayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(CinePayload.TYPE, CinePayload.CODEC);
         UnknownBoss.register();
     }
 }

@@ -3,6 +3,8 @@ package dev.threadbreaker;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.minecraft.resources.Identifier;
 import net.fabricmc.fabric.api.event.client.player.ClientPreAttackCallback;
 
 public final class ThreadBreakerClient implements ClientModInitializer {
@@ -32,6 +34,10 @@ public final class ThreadBreakerClient implements ClientModInitializer {
             }
         });
 
+        ClientPlayNetworking.registerGlobalReceiver(QtePayload.TYPE, (payload, context) -> QteHud.accept(payload));
+        ClientPlayNetworking.registerGlobalReceiver(CinePayload.TYPE, (payload, context) -> CineActor.accept(payload));
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(ThreadBreaker.MOD_ID, "qte"), QteHud::draw);
+
         // El primer clic pega normal; mantener no rompe bloques
         ClientPreAttackCallback.EVENT.register((client, player, clickCount) ->
                 clickCount == 0 && player.getMainHandItem().is(ThreadBreaker.WEAPON));
@@ -39,6 +45,8 @@ public final class ThreadBreakerClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (client.player == null) {
                 lastHeld = false;
+                QteHud.clear();
+                CineActor.clear();
                 return;
             }
             boolean held = client.options.keyAttack.isDown()

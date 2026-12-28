@@ -1,5 +1,6 @@
 package dev.threadbreaker.mixin;
 
+import dev.threadbreaker.CineActor;
 import dev.threadbreaker.ComboPose;
 import dev.threadbreaker.ThreadBreaker;
 import dev.threadbreaker.ThreadBreakerClient;
@@ -37,6 +38,13 @@ public class LivingRendererMixin {
         if (pose != null && now < pose[2]) {   // el cuerpo mira hacia donde apunta el jugador
             state.bodyRot = entity.getYRot();
             state.yRot = 0;
+        }
+        float[] cine = CineActor.sample(entity.getId());
+        ((FabricRenderState) state).setData(ComboPose.CINE, cine);
+        if (cine != null) {
+            state.bodyRot = entity.getYRot();
+            state.yRot = 0;
+            if (cine[2] > 0.2f) state.hasRedOverlay = true;   // destello rojo al recibir
         }
         ((FabricRenderState) state).setData(ComboPose.KNEEL, until != null && System.currentTimeMillis() < until);
     }

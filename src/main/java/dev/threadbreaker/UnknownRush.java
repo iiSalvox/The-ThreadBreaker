@@ -5,18 +5,18 @@ import dev.threadbreaker.mixin.EntityAccessor;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
 /**
  * Combo largo del rayo negro, como cinematica e imposible de esquivar.
  *
  * Mientras dura, el jugador pasa a espectador y mira por una camara que sigue la pista grabada
- * en unknown_cinematic.json; en la escena le sustituye un muneco. Al terminar recupera su modo
+ * en unknown_cinematic.json; en la escena le sustituye un maniqui con su skin y su equipo. Al terminar recupera su modo
  * de juego, aparece donde cayo el muneco y recibe el dano.
  *
  * Coordenadas de la escena: +z hacia delante desde el jefe, el jugador empieza en z = 2.5.
@@ -27,7 +27,9 @@ final class UnknownRush {
 
     private static final int PREP = 3;              // ticks para que el cliente reciba la camara
     private static final double VICTIM_START = 2.5;
-    private static final String TAG = "tb_cine", ADVENTURE = "tb_cine_adv";
+    private static final String TAG = "tb_cine", ADVENTURE = "tb_cine_adv", ACTOR = "tb_actor";
+    private static final String[] GEAR = {
+            "armor.head", "armor.chest", "armor.legs", "armor.feet", "weapon.mainhand", "weapon.offhand"};
 
     private static final class Data {
         List<String> parts;
@@ -57,6 +59,9 @@ final class UnknownRush {
      */
     static void restoreLeftovers(MinecraftServer server) {
         for (String command : new String[] {
+                // maniquies que quedaran de una escena cortada: fuera del mundo y eliminados
+                "execute as @e[type=minecraft:mannequin,tag=" + ACTOR + "] at @s run tp @s ~ -500 ~",
+                "kill @e[type=minecraft:mannequin,tag=" + ACTOR + "]",
                 "execute as @a[tag=" + TAG + ",tag=" + ADVENTURE + "] run gamemode adventure @s",
                 "execute as @a[tag=" + TAG + ",tag=!" + ADVENTURE + "] run gamemode survival @s",
                 "tag @a[tag=" + TAG + "] remove " + ADVENTURE,
@@ -68,7 +73,7 @@ final class UnknownRush {
 
     private final UnknownBoss boss;
     private final UUID targetId;
-    private final List<UUID> dummy = new ArrayList<>();
+    private UUID actor;
     private final Vec3 origin;
     private final float yaw;
     private final double sin, cos;
@@ -107,17 +112,53 @@ final class UnknownRush {
         boss.run("tag " + targetId + " add " + TAG);
         asTarget("execute if entity @s[gamemode=adventure] run tag @s add " + ADVENTURE);
         asTarget("gamemode spectator @s");
-        for (int i = 0; i < data.parts.size(); i++) {
-            String part = data.parts.get(i);
-            if (part.startsWith("dummy_")) {
-                dummy.add(boss.display(part, origin, UnknownBoss.transform(0, 1, 0, 1, 1, 1)));
-                boss.teleport(dummy.get(dummy.size() - 1), origin, yaw);
-            }
-        }
+        spawnActor();
         camera = boss.display("empty", at(data.camera[0][0], data.camera[0][1], data.camera[0][2]),
                 UnknownBoss.transform(0, 0, 0, 1, 1, 1));
         pose(0);
         film(0);
+    }
+
+    /** El doble del jugador: su skin, su armadura y lo que lleva en las manos. */
+    private void spawnActor() {
+        ServerPlayer p = boss.player(targetId);
+        actor = UUID.randomUUID();
+        Vec3 start = at(0, 0, VICTIM_START);
+        boss.run(UnknownBoss.fmt("summon minecraft:mannequin %.3f %.3f %.3f {", start.x, start.y, start.z)
+                + UnknownBoss.uuidNbt(actor) + ",Tags:[\"" + ACTOR + "\"],Invulnerable:1b,NoGravity:1b,Silent:1b,"
+                + "immovable:1b,hide_description:1b,profile:{name:\"" + p.getScoreboardName() + "\"}}");
+        for (String slot : GEAR) {
+            boss.run("item replace entity " + actor + " " + slot + " from entity " + targetId + " " + slot);
+        }
+    }
+
+    /** Coloca el maniqui donde estaba el torso grabado y manda su inclinacion y golpes al cliente. */
+    private void act(int frame) {
+        double[] v = data.frames[frame][data.parts.indexOf("dummy_torso")];
+        double pitch = 2 * Math.atan2(v[3], v[6]);      // >0 = cae de espaldas
+        // la cintura queda 0.375 por debajo del torso y 0.75 por encima de los pies
+        double feet = v[1] - 0.375 * Math.cos(pitch) - 0.75;
+        double z = v[2] - 0.375 * Math.sin(pitch);
+        double ground = Math.max(0, feet);              // sin hundir la entidad en el suelo
+        Vec3 to = at(v[0], ground, z);
+        boss.run(UnknownBoss.fmt("tp %s %.3f %.3f %.3f %.2f 0", actor, to.x, to.y, to.z, yaw + 180));
+        float strength = 0;
+        for (double[] h : data.hits) {
+            if ((int) h[0] != frame) continue;
+            strength = (float) h[4];
+            boss.sound("entity.player.hurt", to.add(0, 1, 0), 1f);
+        }
+        Entity entity = boss.level().getEntity(actor);
+        // lift: altura total que se ve (negativa si esta tumbado)
+        if (entity != null) boss.sendCine(entity.getId(), (float) pitch, (float) feet, strength);
+    }
+
+    private void removeActor() {
+        if (actor == null) return;
+        for (String slot : GEAR) boss.run("item replace entity " + actor + " " + slot + " with minecraft:air");
+        boss.run("execute as " + actor + " at @s run tp @s ~ -500 ~");   // sin animacion de muerte a la vista
+        boss.kill(actor);
+        actor = null;
     }
 
     /** Devuelve false cuando ha terminado. */
@@ -130,6 +171,7 @@ final class UnknownRush {
         boss.yaw = yaw;
         pose(frame);
         film(frame);
+        if (t >= 0) act(frame);
         // cada tick: si pulsa agacharse para salir de la camara, vuelve a ella
         if (t > -PREP + 1) asTarget("spectate " + camera + " @s");
         if (t >= 0) effects(p, frame);
@@ -140,12 +182,11 @@ final class UnknownRush {
 
     private void pose(int frame) {
         double[][] f = data.frames[frame];
-        int piece = 0, puppet = 0;
+        int piece = 0;
         for (int i = 0; i < data.parts.size(); i++) {
             String part = data.parts.get(i);
             double[] v = f[i];
-            if (part.startsWith("dummy_")) boss.posePart(dummy.get(puppet++), v);
-            else if (piece < boss.partCount()) boss.posePart(boss.partId(piece++), v);
+            if (!part.startsWith("dummy_") && piece < boss.partCount()) boss.posePart(boss.partId(piece++), v);
         }
     }
 
@@ -206,8 +247,7 @@ final class UnknownRush {
     private void release(boolean damage) {
         if (finished || !started) return;
         finished = true;
-        dummy.forEach(boss::kill);
-        dummy.clear();
+        removeActor();
         if (camera != null) boss.kill(camera);
         if (bolt != null) boss.kill(bolt);
         camera = null;

@@ -26,6 +26,11 @@ public class HumanoidModelMixin {
 
     @Inject(method = "setupAnim(Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;)V", at = @At("TAIL"))
     private void threadbreaker$pose(HumanoidRenderState state, CallbackInfo ci) {
+        float[] cine = ((FabricRenderState) state).getData(ComboPose.CINE);
+        if (cine != null) {
+            cine(cine);
+            return;
+        }
         if (Boolean.TRUE.equals(((FabricRenderState) state).getData(ComboPose.KNEEL))) {
             // de rodillas: todo baja, piernas hacia atras y cabeza inclinada
             for (ModelPart part : new ModelPart[] {head, body, rightArm, leftArm, rightLeg, leftLeg}) {
@@ -57,6 +62,41 @@ public class HumanoidModelMixin {
         }
         lean(q[8], q[4], q[5]);
         tumble(q[11], q[12], q[13]);
+    }
+
+    /** Doble de la cinematica: aletea en el aire, queda abierto en el suelo y encaja cada golpe. */
+    private void cine(float[] c) {
+        float pitch = c[0], height = c[1], hit = c[2], side = c[3], time = c[4];
+        float air = Mth.clamp(height, 0, 1);
+        float down = height < 0.2f ? Mth.clamp(Math.abs(pitch) / Mth.HALF_PI, 0, 1) : 0;
+        float wave = Mth.sin(time * 14) * 0.35f * air;
+        float breathe = Mth.sin(time * 3) * 0.04f;
+
+        rightArm.xRot = -2.0f * air + wave + breathe;
+        leftArm.xRot = -1.7f * air - wave - breathe;
+        rightArm.yRot = 0;
+        leftArm.yRot = 0;
+        rightArm.zRot = 0.08f + 0.5f * air + 0.7f * down + 1.1f * hit;
+        leftArm.zRot = -0.08f - 0.5f * air - 0.7f * down - 1.1f * hit;
+        rightLeg.xRot = 0.5f * air + wave + 0.6f * hit;
+        leftLeg.xRot = -0.3f * air - wave - 0.45f * hit;
+        rightLeg.zRot = 0.2f * down;
+        leftLeg.zRot = -0.2f * down;
+
+        // latigazo: cabeza atras y de lado, torso torcido y brazos lanzados
+        head.xRot = -1.0f * hit + 0.2f * air;
+        head.yRot = 0.7f * hit * side;
+        head.zRot = 0.35f * hit * side;
+        body.yRot = 0.4f * hit * side;
+        rightArm.xRot -= 0.8f * hit;
+        leftArm.xRot -= 0.5f * hit;
+
+        float up = height * 16 / 0.9375f;       // bloques a pixeles del modelo del jugador
+        float entity = Math.max(0, up);         // lo positivo ya lo sube la propia entidad
+        tumble(-pitch - 0.45f * hit, 0, up - entity);
+        ModelPart root = ((Model<?>) (Object) this).root();
+        root.z += 5 * hit;                      // sacudida hacia atras y a un lado
+        root.x += 2 * hit * side;
     }
 
     /** Voltereta y giro de cuerpo entero alrededor de la cintura. */
