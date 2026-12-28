@@ -5,8 +5,8 @@ import java.util.Random;
 /** Reglas del QTE, sin nada de Minecraft. Teclas como bits: W=1, A=2, S=4, D=8. */
 final class QteLogic {
     static final int KEYS = 5;
-    static final int TICKS_PER_KEY = 24;   // 1,2 s por tecla
-    static final int GRACE = 12;           // margen antes de la primera
+    static final int TICKS_PER_KEY = 40;   // 2 s por tecla
+    static final int GRACE = 20;           // margen antes de la primera
 
     enum Result { WAIT, NEXT, WIN, FAIL }
 
@@ -22,7 +22,7 @@ final class QteLogic {
 
     /** adapted = parrys que el jefe ya ha sufrido: cada uno acorta el tiempo por tecla. */
     QteLogic(Random random, int heldNow, int adapted) {
-        perKey = Math.max(15, TICKS_PER_KEY - 3 * adapted);
+        perKey = Math.max(24, TICKS_PER_KEY - 4 * adapted);
         left = perKey + GRACE;
         previous = heldNow;   // lo que ya estaba pulsado (p. ej. W al correr) no cuenta
         int last = -1;
@@ -39,6 +39,11 @@ final class QteLogic {
     /** De 0 (recien cambiada la tecla) a 1 (a punto de fallar). */
     double pressure() {
         return 1 - Math.min(1, left / (double) perKey);
+    }
+
+    /** Antes de empezar: lo que se pulse no cuenta ni como acierto ni como fallo. */
+    void ignore(int held) {
+        previous = held;
     }
 
     Result update(int held) {

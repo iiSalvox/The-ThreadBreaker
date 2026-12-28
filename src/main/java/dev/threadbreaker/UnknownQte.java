@@ -3,6 +3,11 @@ package dev.threadbreaker;
 import java.util.Random;
 import java.util.UUID;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Input;
@@ -48,8 +53,7 @@ final class UnknownQte {
         boss.posePart(spear, "spear_in", 0);
         boss.drill(true);
         boss.sendStun(p.getId(), 200, PlayerPose.BRACE_ID);
-        boss.run("execute as " + targetId + " run title @s times 0 40 5");
-        show();
+        show(p);
     }
 
     /** Solo cambia el modelo del objeto: la lanza sigue siendo la misma y se restaura despues. */
@@ -74,14 +78,24 @@ final class UnknownQte {
         return (in.forward() ? 1 : 0) | (in.left() ? 2 : 0) | (in.backward() ? 4 : 0) | (in.right() ? 8 : 0);
     }
 
-    private void show() {
+    private void show(ServerPlayer p) {
         StringBuilder rest = new StringBuilder();
         for (int i = logic.index + 1; i < QteLogic.KEYS; i++) {
             rest.append(QteLogic.name(logic.sequence[i])).append(' ');
         }
-        boss.run("execute as " + targetId + " run title @s subtitle \"" + (logic.index + 1) + "/" + QteLogic.KEYS
-                + "   siguientes: " + rest.toString().trim() + "\"");
-        boss.run("execute as " + targetId + " run title @s title \"[ " + QteLogic.name(logic.sequence[logic.index]) + " ]\"");
+        String key = "[ " + QteLogic.name(logic.sequence[logic.index]) + " ]";
+        String progress = (logic.index + 1) + "/" + QteLogic.KEYS + "   siguientes: " + rest.toString().trim();
+        announce(p, key, progress);
+        // copia en el chat: se ve aunque los titulos fallen o esten tapados
+        p.sendSystemMessage(Component.literal("QTE " + (logic.index + 1) + "/" + QteLogic.KEYS + ": pulsa " + key));
+    }
+
+    /** Directo al cliente del jugador, sin pasar por comandos. */
+    private static void announce(ServerPlayer p, String title, String subtitle) {
+        p.connection.send(new ClientboundSetTitlesAnimationPacket(0, 60, 5));
+        p.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(subtitle)));
+        p.connection.send(new ClientboundSetTitleTextPacket(Component.literal(title)));
+        p.connection.send(new ClientboundSetActionBarTextPacket(Component.literal(title + "   " + subtitle)));
     }
 
     private void dust(Vec3 at) {
@@ -179,13 +193,14 @@ final class UnknownQte {
             dust(mine);
             dust(spot.add(dir.scale(0.1)));
         }
-        QteLogic.Result result = logic.update(keys(p));
+        if (t < INTRO) logic.ignore(keys(p));
+        QteLogic.Result result = t < INTRO ? QteLogic.Result.WAIT : logic.update(keys(p));
         if (result == QteLogic.Result.NEXT) {
             boss.ring(clash, dir, 0.9);
             flare("fx_flare", clash, 4.5, 9, logic.index);
             wave("fx_ring_gold", clash, 5.5, 14, 0);
             boss.sound("block.note_block.pling", anchor, 1f + logic.index * 0.15f);
-            show();
+            show(p);
             if (t >= INTRO) {   // empujon: el jefe cede y vuelve a clavarse
                 hitStart = t + 1;
                 loopStart = hitStart + boss.length("lock_hit");
@@ -200,16 +215,16 @@ final class UnknownQte {
             boss.flash(clash, "0x80FFFFFF");
             boss.drill(false);
             boss.sendStun(p.getId(), 44, PlayerPose.PIERCE_ID);
-            boss.run("execute as " + targetId + " run title @s subtitle \"\"");
-            boss.run("execute as " + targetId + " run title @s title \"PARRY!\"");
+            announce(p, "PARRY!", "");
+            p.sendSystemMessage(Component.literal("QTE: PARRY!"));
             boss.ring(clash, dir, 1.6);
             boss.sound("item.shield.block", clash, 0.7f);
         } else if (result == QteLogic.Result.FAIL) {
             stage = Stage.LOSE;
             removeSpear();
             t = 0;
-            boss.run("execute as " + targetId + " run title @s subtitle \"\"");
-            boss.run("execute as " + targetId + " run title @s title \"FALLASTE\"");
+            announce(p, "FALLASTE", "");
+            p.sendSystemMessage(Component.literal("QTE: FALLASTE"));
             boss.sendStun(p.getId(), 60, PlayerPose.SUPINE_ID);
             anchor = mine;
             flare("fx_flare_red", clash, 6, 10, 0);
@@ -297,7 +312,7 @@ final class UnknownQte {
             if (t % 3 == 0) boss.sound("entity.player.attack.crit", floor, 0.6f);
         }
         if (t == 42) {
-            boss.run("execute as " + targetId + " run title @s title \"GAME OVER\"");
+            announce(p, "GAME OVER", "");
             // generic_kill ignora armadura, escudo y totem
             boss.run("damage " + targetId + " 1000000 minecraft:generic_kill by " + boss.bodyId());
             return false;
