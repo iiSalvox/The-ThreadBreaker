@@ -15,7 +15,7 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Combo largo del rayo negro, como cinematica e imposible de esquivar.
  *
- * Mientras dura, el jugador pasa a espectador y mira por una camara que sigue la pista grabada
+ * Mientras dura, el jugador pasa a espectador y mira de perfil, por una camara que sigue la pista grabada
  * en unknown_cinematic.json; en la escena le sustituye un maniqui con su skin y su equipo. Al terminar recupera su modo
  * de juego, aparece donde cayo el muneco y recibe el dano.
  *
@@ -27,8 +27,8 @@ final class UnknownRush {
 
     private static final int PREP = 3;              // ticks para que el cliente reciba la camara
     private static final double VICTIM_START = 2.5;
-    private static final String TAG = "tb_cine", ADVENTURE = "tb_cine_adv", ACTOR = "tb_actor";
-    private static final String[] GEAR = {
+    static final String TAG = "tb_cine", ADVENTURE = "tb_cine_adv", ACTOR = "tb_actor";
+    static final String[] GEAR = {
             "armor.head", "armor.chest", "armor.legs", "armor.feet", "weapon.mainhand", "weapon.offhand"};
 
     private static final class Data {
@@ -37,6 +37,7 @@ final class UnknownRush {
         double[][] camera;        // x, y, z, yaw, pitch, 1 = corte de plano
         double[][] hits;          // tick, x, y, z, tamano
         double[][] charge;        // tick, x, y, z, tamano
+        double[][] trail;         // tick, x, y, z, 1 = violeta
         int finalHit;
         double[] bossEnd;
         double[] victimEnd;
@@ -82,6 +83,8 @@ final class UnknownRush {
     private int t = -PREP;
     private boolean started;
     private boolean finished;
+    private int side = 1;           // -1 = la camara se pone al otro lado porque hay pared
+    private int blow;
 
     UnknownRush(UnknownBoss boss, ServerPlayer target) {
         this.boss = boss;
@@ -113,7 +116,9 @@ final class UnknownRush {
         asTarget("execute if entity @s[gamemode=adventure] run tag @s add " + ADVENTURE);
         asTarget("gamemode spectator @s");
         spawnActor();
-        camera = boss.display("empty", at(data.camera[0][0], data.camera[0][1], data.camera[0][2]),
+        // la escena se ve de perfil: si ese lado esta tapado, se rueda desde el otro
+        if (!boss.fits(at(-7, 1, 4)) && boss.fits(at(7, 1, 4))) side = -1;
+        camera = boss.display("empty", at(side * data.camera[0][0], data.camera[0][1], data.camera[0][2]),
                 UnknownBoss.transform(0, 0, 0, 1, 1, 1));
         pose(0);
         film(0);
@@ -192,26 +197,26 @@ final class UnknownRush {
 
     private void film(int frame) {
         double[] c = data.camera[frame];
-        Vec3 to = at(c[0], c[1], c[2]);
+        Vec3 to = at(side * c[0], c[1], c[2]);
         boolean cut = c[5] != 0;                       // un corte salta, el resto se desliza
         boss.run("data merge entity " + camera + " {teleport_duration:" + (cut ? 0 : 1) + "}");
         boss.run(UnknownBoss.fmt("tp %s %.3f %.3f %.3f %.2f %.2f",
-                camera, to.x, to.y, to.z, yaw + c[3], c[4]));
+                camera, to.x, to.y, to.z, yaw + side * c[3], c[4]));
     }
 
     private void effects(ServerPlayer p, int frame) {
         if (frame == 4) {
-            asTarget("title @s times 8 30 10");
+            asTarget("title @s times 4 14 6");
             asTarget("title @s title \"U N K N O W N\"");
         }
-        Vec3 forward = new Vec3(-sin, 0, cos);
         for (double[] h : data.hits) {
-            if ((int) h[0] != frame) continue;
-            Vec3 point = at(h[1], h[2], h[3]);
-            boss.ring(point, forward, h[4] * 0.6);
-            boss.run(UnknownBoss.fmt("particle minecraft:crit %.2f %.2f %.2f 0.25 0.25 0.25 0.4 %d force",
-                    point.x, point.y, point.z, (int) (10 * h[4])));
-            boss.sound(h[4] >= 1.6 ? "item.mace.smash_ground_heavy" : "entity.player.attack.strong", point, 0.9f);
+            if ((int) h[0] == frame) impact(at(h[1], h[2], h[3]), h[4], frame >= data.finalHit - 40);
+        }
+        for (double[] w : data.trail) {
+            if ((int) w[0] != frame) continue;
+            Vec3 point = at(w[1], w[2], w[3]);
+            boss.run(UnknownBoss.fmt("particle minecraft:dust{color:[%s],scale:0.9} %.2f %.2f %.2f 0 0 0 0 1 force",
+                    w[4] != 0 ? "0.65f,0.3f,1.0f" : "0.35f,0.75f,1.0f", point.x, point.y, point.z));
         }
         for (double[] c : data.charge) {
             if ((int) c[0] != frame) continue;
@@ -224,10 +229,18 @@ final class UnknownRush {
         }
         int since = frame - data.finalHit;
         if (since == 0) {
-            Vec3 point = bolt == null ? p.position() : at(0, 1.4, 5.5);
-            boss.flash(point, "0xC07020C0");
+            double[] last = data.charge[data.charge.length - 1];
+            Vec3 point = at(last[1], last[2], last[3]);
+            boss.flash(point, "0xE07020C0");
             boss.sound("entity.lightning_bolt.thunder", point, 0.6f);
             boss.sound("entity.generic.explode", point, 0.6f);
+            flare("fx_flare_violet", point, 11, 16, 0);
+            standing("fx_ring_violet", point, 12, 18);
+            ground("fx_ring_violet", point, 13, 22);
+            boss.fx.play("fx_beam_dark", at(last[1], 0, last[3]), 20, yaw, age -> {
+                double h = 14 * Fx.out(age, 4), w = 1.8 * Fx.fade(age, 20, 12);
+                return new double[] {w, h, w, h / 2, age * 0.25, 0, 0};
+            });
         }
         if (bolt != null && since >= 0) {
             if (since >= 24) {
@@ -241,6 +254,56 @@ final class UnknownRush {
                 }
             }
         }
+    }
+
+    /** Un golpe: destello, arco de tajo de cara a la camara y, si es fuerte, onda y chispazo. */
+    private void impact(Vec3 point, double strength, boolean dark) {
+        double angle = (blow++ * 2.4) % (Math.PI * 2);
+        flare(dark ? "fx_flare_violet" : "fx_flare", point, 1.3 * strength, 6, angle);
+        String slash = dark ? "fx_slash_red" : "fx_slash";
+        double size = 1.3 + 0.9 * strength;
+        boss.fx.play(slash, point, 7, yaw, age -> {
+            double s = size * (0.7 + 0.35 * Fx.out(age, 4)) * Fx.fade(age, 7, 3);
+            return new double[] {s, 1, s, 0, angle + 1.8 * Fx.out(age, 5), 0, Math.PI / 2};
+        });
+        boss.run(UnknownBoss.fmt("particle minecraft:crit %.2f %.2f %.2f 0.15 0.15 0.15 0.9 %d force",
+                point.x, point.y, point.z, (int) (12 * strength)));
+        boss.sound(strength >= 1.6 ? "item.mace.smash_ground_heavy" : "entity.player.attack.strong", point,
+                strength >= 1.6 ? 0.8f : 1.1f);
+        if (strength < 1.6) return;
+        standing(dark ? "fx_ring_violet" : "fx_ring", point, 2.0 * strength, 10);
+        boss.flash(point, dark ? "0x70A040FF" : "0x70C0F0FF");
+        if (point.y - origin.y < 1.6) {          // contra el suelo: grieta de luz y polvo
+            ground("fx_ring_gold", point, 3.2 * strength, 16);
+            boss.run(UnknownBoss.fmt("particle minecraft:explosion %.2f %.2f %.2f 0.6 0.1 0.6 0 4 force",
+                    point.x, origin.y + 0.3, point.z));
+            boss.run(UnknownBoss.fmt("particle minecraft:poof %.2f %.2f %.2f 1.2 0.05 1.2 0.12 30 force",
+                    point.x, origin.y + 0.1, point.z));
+        }
+    }
+
+    private void flare(String model, Vec3 at, double size, int life, double turn) {
+        boss.fx.play(model, at, life, yaw, age -> {
+            double s = size * Fx.out(age, 2) * Fx.fade(age, life, Math.max(1, life - 2));
+            return new double[] {s, s, s, -s / 2, turn + age * 0.25, 0, 0};
+        });
+    }
+
+    /** Onda de pie, de cara a la camara. */
+    private void standing(String model, Vec3 at, double size, int life) {
+        boss.fx.play(model, at, life, yaw, age -> {
+            double s = 0.2 + size * Fx.out(age, life - 1), w = Fx.fade(age, life, 4);
+            return new double[] {s * w, 1, s * w, 0, 0, 0, Math.PI / 2};
+        });
+    }
+
+    /** Onda que se abre por el suelo. */
+    private void ground(String model, Vec3 at, double size, int life) {
+        Vec3 floor = new Vec3(at.x, origin.y + 0.08, at.z);
+        boss.fx.play(model, floor, life, 0, age -> {
+            double s = 0.1 + size * Fx.out(age, life - 2), w = s * Fx.fade(age, life, 4);
+            return new double[] {w, 1, w, 0, age * 0.08, 0, 0};
+        });
     }
 
     /** Recoge la escena y devuelve al jugador; con damage = true ha llegado al final. */

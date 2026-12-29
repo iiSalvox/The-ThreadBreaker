@@ -31,6 +31,9 @@ public final class ThreadBreaker implements ModInitializer {
         PayloadTypeRegistry.clientboundPlay().register(StunPayload.TYPE, StunPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(QtePayload.TYPE, QtePayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(CinePayload.TYPE, CinePayload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(QteKeyPayload.TYPE, QteKeyPayload.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(QteKeyPayload.TYPE,
+                (payload, context) -> UnknownBoss.qteKeys(context.player(), payload.mask()));
         UnknownBoss.register();
     }
 }

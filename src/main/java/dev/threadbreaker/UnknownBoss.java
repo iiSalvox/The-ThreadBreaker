@@ -266,7 +266,7 @@ public final class UnknownBoss {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (current != null) current.tick();
             // red de seguridad: nadie se queda de espectador por una cinematica cortada
-            if (++sweep % 20 == 0 && (current == null || current.rush == null)) {
+            if (++sweep % 20 == 0 && (current == null || current.rush == null && current.qte == null)) {
                 UnknownRush.restoreLeftovers(server);
             }
         });
@@ -682,7 +682,7 @@ public final class UnknownBoss {
     // ---------- moverse sin atravesar bloques ----------
     private static final double HALF = 0.6, TALL = 2.6;
 
-    private boolean fits(Vec3 at) {
+    boolean fits(Vec3 at) {
         return level.noCollision(new AABB(at.x - HALF, at.y + 0.01, at.z - HALF, at.x + HALF, at.y + TALL, at.z + HALF));
     }
 
@@ -1585,6 +1585,12 @@ public final class UnknownBoss {
     void sendCine(int entityId, float pitch, float lift, float hit) {
         for (ServerPlayer viewer : server.getPlayerList().getPlayers()) {
             ServerPlayNetworking.send(viewer, new CinePayload(entityId, pitch, lift, hit));
+        }
+    }
+
+    static void qteKeys(ServerPlayer p, int mask) {
+        if (current != null && current.qte != null && current.qte.targetId.equals(p.getUUID())) {
+            current.qte.keysDown(mask);
         }
     }
 

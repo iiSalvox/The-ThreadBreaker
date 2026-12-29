@@ -51,6 +51,11 @@ final class QteHud {
         spotY = spot == 2 ? 0.18f + RANDOM.nextFloat() * 0.08f : 0.28f + RANDOM.nextFloat() * 0.32f;
     }
 
+    /** El duelo esta en marcha y esperando teclas. */
+    static boolean active() {
+        return data != null && data.state() == 0;
+    }
+
     static void clear() {
         data = null;
     }

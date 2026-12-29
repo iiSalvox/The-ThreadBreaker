@@ -83,6 +83,18 @@ public class HumanoidModelMixin {
         rightLeg.zRot = 0.2f * down;
         leftLeg.zRot = -0.2f * down;
 
+        // subiendo, brazos y piernas se quedan atras; cayendo, se van hacia arriba
+        float rise = Mth.clamp(c[5] * 1.6f, -1, 1) * air;
+        rightArm.xRot += 1.1f * Math.max(0, rise) - 0.9f * Math.max(0, -rise);
+        leftArm.xRot += 0.8f * Math.max(0, rise) - 0.7f * Math.max(0, -rise);
+        rightLeg.xRot -= 0.9f * air + 0.4f * rise;
+        leftLeg.xRot += 0.35f * air - 0.5f * rise;
+        // de pie y aguantando golpes: se le doblan las piernas y da un paso atras
+        float stagger = (1 - air) * (1 - down) * hit;
+        rightLeg.xRot += 0.5f * stagger;
+        leftLeg.xRot -= 0.5f * stagger;
+        body.xRot = 0.35f * stagger;
+
         // latigazo: cabeza atras y de lado, torso torcido y brazos lanzados
         head.xRot = -1.0f * hit + 0.2f * air;
         head.yRot = 0.7f * hit * side;

@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.event.client.player.ClientPreAttackCallback;
 
 public final class ThreadBreakerClient implements ClientModInitializer {
     private boolean lastHeld;
+    private int lastKeys = -1;
 
     /** id de entidad -> instante (ms) en que deja de estar de rodillas */
     public static final java.util.Map<Integer, Long> KNEELING = new java.util.concurrent.ConcurrentHashMap<>();
@@ -49,6 +50,16 @@ public final class ThreadBreakerClient implements ClientModInitializer {
                 CineActor.clear();
                 return;
             }
+            // en el duelo se mira desde una camara: las teclas se mandan desde aqui
+            if (QteHud.active()) {
+                int keys = (client.options.keyUp.isDown() ? 1 : 0) | (client.options.keyLeft.isDown() ? 2 : 0)
+                        | (client.options.keyDown.isDown() ? 4 : 0) | (client.options.keyRight.isDown() ? 8 : 0);
+                if (keys != lastKeys) ClientPlayNetworking.send(new QteKeyPayload(keys));
+                lastKeys = keys;
+            } else {
+                lastKeys = -1;
+            }
+
             boolean held = client.options.keyAttack.isDown()
                     && client.player.getMainHandItem().is(ThreadBreaker.WEAPON);
             if (held != lastHeld) {

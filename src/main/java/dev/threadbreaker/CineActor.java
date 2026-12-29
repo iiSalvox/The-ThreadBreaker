@@ -36,7 +36,7 @@ public final class CineActor {
         }
     }
 
-    /** {inclinacion, altura, golpe, lado, segundos} o null si la entidad no es un doble. */
+    /** {inclinacion, altura, golpe, lado, segundos, velocidad vertical en bloques por tick} o null si la entidad no es un doble. */
     public static float[] sample(int entityId) {
         State s = ACTORS.get(entityId);
         if (s == null) return null;
@@ -56,7 +56,7 @@ public final class CineActor {
         return new float[] {
             s.fromPitch + (s.pitch - s.fromPitch) * u,
             s.fromLift + (s.lift - s.fromLift) * u,
-            hit * s.strength, s.side, (now % 100000) / 1000f};
+            hit * s.strength, s.side, (now % 100000) / 1000f, u < 1 ? s.lift - s.fromLift : 0};
     }
 
     static void clear() {
