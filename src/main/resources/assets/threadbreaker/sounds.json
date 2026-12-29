@@ -1,0 +1,27 @@
+{
+  "rush.slash": {
+    "sounds": [
+      "threadbreaker:rush/slice"
+    ]
+  },
+  "rush.heavy": {
+    "sounds": [
+      "threadbreaker:rush/slice_heavy"
+    ]
+  },
+  "rush.unsheathe": {
+    "sounds": [
+      "threadbreaker:rush/unsheathe"
+    ]
+  },
+  "rush.draw": {
+    "sounds": [
+      "threadbreaker:rush/draw"
+    ]
+  },
+  "rush.dash": {
+    "sounds": [
+      "threadbreaker:rush/dash"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+{"textures": {"t": "threadbreaker:item/magic_circle_chaos", "particle": "threadbreaker:item/magic_circle_chaos"}, "elements": [{"from": [-8, 8, -8], "to": [24, 8, 24], "light_emission": 15, "faces": {"up": {"uv": [0, 0, 16, 16], "texture": "#t"}, "down": {"uv": [0, 0, 16, 16], "texture": "#t"}}}]}

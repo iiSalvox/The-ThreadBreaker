@@ -2,6 +2,11 @@ package dev.threadbreaker;
 
 /** Ajustes del combate (20 ticks = 1 s). */
 final class Tuning {
+    // CHAOS BREAKER
+    static final double CHAOS_RADIUS = 9;       // radio del crater (0 = no rompe bloques)
+    static final double CHAOS_DEPTH = 5;
+    static final float CHAOS_DAMAGE = 40f;      // a los demas que pille la explosion
+
     // probabilidades de reaccion
     static final float EVADE_CHANCE = 0.45f;
     static final float ARROW_CHANCE = 0.90f;

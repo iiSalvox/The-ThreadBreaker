@@ -80,7 +80,7 @@ public final class UnknownBoss {
 
     private enum Mode {
         IDLE, CHASE, COMBO, JUMP, CIRCLE, END, RECOVER, RUSH, DRILL, QTE,
-        BASIC, HURT, REVENGE, DESPERATION, QUAD, EVADE, BLOCK, THROW, SHOCK
+        BASIC, HURT, REVENGE, DESPERATION, QUAD, EVADE, BLOCK, THROW, SHOCK, CHAOS
     }
 
     private static final class Data {
@@ -108,6 +108,7 @@ public final class UnknownBoss {
     private UUID burst;
     Vec3 pos;
     private UnknownRush rush;
+    private UnknownChaos chaos;
     private UnknownQte qte;
     private UnknownDesperation desperation;
     private final Vec3 home;              // donde aparecio: centro de la arena
@@ -203,6 +204,7 @@ public final class UnknownBoss {
                 return 1;
             }));
             root.then(Commands.literal("rush").executes(c -> force(Mode.RUSH)));
+            root.then(Commands.literal("chaos").executes(c -> force(Mode.CHAOS)));
             root.then(Commands.literal("drill").executes(c -> force(Mode.DRILL)));
             root.then(Commands.literal("hp").then(Commands.argument("vida", IntegerArgumentType.integer(1, (int) HEALTH))
                     .executes(c -> {
@@ -233,7 +235,7 @@ public final class UnknownBoss {
             if (boss.mode == Mode.EVADE && boss.t < 10 && source.getDirectEntity() == source.getEntity()) return false;
             // con el arma en guardia no le entran los proyectiles
             if (boss.mode == Mode.BLOCK && source.getDirectEntity() != source.getEntity()) return false;
-            if (boss.mode == Mode.RUSH) return false;        // cinematica
+            if (boss.mode == Mode.RUSH || boss.mode == Mode.CHAOS) return false;   // cinematica
             if (boss.mode == Mode.DESPERATION) return false;   // solo lo corta un tackle
             if (source.getEntity() instanceof ServerPlayer attacker && boss.reactToHit(attacker,
                     source.getDirectEntity() == attacker, amount)) return false;
@@ -266,7 +268,7 @@ public final class UnknownBoss {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (current != null) current.tick();
             // red de seguridad: nadie se queda de espectador por una cinematica cortada
-            if (++sweep % 20 == 0 && (current == null || current.rush == null && current.qte == null)) {
+            if (++sweep % 20 == 0 && (current == null || current.rush == null && current.qte == null && current.chaos == null)) {
                 UnknownRush.restoreLeftovers(server);
             }
         });
@@ -289,6 +291,7 @@ public final class UnknownBoss {
         UnknownBoss boss = current;
         current = null;
         boss.endRush();
+        boss.endChaos();
         boss.endQte();
         boss.endDesperation();
         boss.clearEffects();
@@ -410,6 +413,7 @@ public final class UnknownBoss {
             step = new Vec3(-f.z * side - f.x * 0.12, 0, f.x * side - f.z * 0.12);
         }
         if (next == Mode.RUSH) rush = new UnknownRush(this, target);
+        if (next == Mode.CHAOS) chaos = new UnknownChaos(this, target);
         if (next == Mode.JUMP) {
             from = pos;
             to = target.position().subtract(forward().scale(2.75));
@@ -511,10 +515,21 @@ public final class UnknownBoss {
             }
             case RUSH -> {
                 if (!rush.tick()) {
+                    UUID survivor = rush.survivor();
                     endRush();
                     pos = new Vec3(pos.x, groundY, pos.z);
                     mode = Mode.IDLE;
                     cooldown = PAUSE * 2;
+                    ServerPlayer p = survivor == null ? null : player(survivor);
+                    if (p != null && p.isAlive()) start(Mode.CHAOS, p);
+                }
+            }
+            case CHAOS -> {
+                if (!chaos.tick()) {
+                    endChaos();
+                    pos = new Vec3(pos.x, groundY, pos.z);
+                    mode = Mode.RECOVER;
+                    t = -20;
                 }
             }
             case RECOVER -> {
@@ -530,6 +545,12 @@ public final class UnknownBoss {
         for (UUID part : parts) teleport(part, pos, yaw);
         updateBar();
         run("bossbar set threadbreaker:unknown players @a");
+    }
+
+    private void endChaos() {
+        if (chaos == null) return;
+        chaos.finish();
+        chaos = null;
     }
 
     private void endRush() {

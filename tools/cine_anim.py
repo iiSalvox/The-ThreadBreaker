@@ -270,11 +270,31 @@ for t, f in enumerate(timeline):
         shake *= .68
     camera.append([*c, cut])
 
+# ---------------------------------------------------------------- sonidos: (tick, sonido, tono)
+# mismo orden que SOUNDS en UnknownRush.java
+NAMES = ["rush.draw", "rush.dash", "rush.slash", "rush.heavy", "rush.unsheathe"]
+sounds = [[real[6], "rush.draw", 1.0], [real[16], "rush.dash", 1.1], [real[58], "rush.dash", 1.3],
+          [real[99], "rush.dash", .85], [real[182], "rush.dash", .9],
+          # el remate purpura: desenvainado, con el brillo justo al atravesarle
+          [real[216] - 9, "rush.unsheathe", 1.0]]
+blow = 0
+for f, size, _ in HITS:
+    if f >= CHARGE[0]:
+        continue
+    pitch = 1.0 + .035*FLURRY.index(f) if f in FLURRY else (.95, 1.05, 1.12)[blow % 3]
+    heavy = size >= 1.6
+    # el tajo grabado revienta a los 4 ticks (5 si va mas grave)
+    sounds.append([real[f] - (5 if heavy else 4), "rush.heavy" if heavy else "rush.slash",
+                   1.0 if heavy else round(pitch, 2)])
+    blow += 1
+sounds = [[max(0, t), NAMES.index(n), p] for t, n, p in sounds]
+
 last = timeline[-1]
 data = dict(parts=P + ["dummy_torso"], frames=frames, camera=camera, hits=hits, charge=charge,
-            trail=trail, finalHit=real[FINAL],
+            trail=trail, finalHit=real[FINAL], sounds=sounds,
             bossEnd=[0.0, 0.0, round(float(poses[last][1][2]), 3)],
             victimEnd=[0.0, 0.0, round(float(victim_at(last)[0]), 3)])
 OUT.write_text(json.dumps(data, separators=(",", ":")))
+print("sonidos", len(sounds))
 print("ticks", len(frames), "golpes", len(hits), "estela", len(trail), "final", data["finalHit"],
       data["bossEnd"], data["victimEnd"])

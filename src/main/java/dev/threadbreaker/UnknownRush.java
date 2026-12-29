@@ -38,10 +38,14 @@ final class UnknownRush {
         double[][] hits;          // tick, x, y, z, tamano
         double[][] charge;        // tick, x, y, z, tamano
         double[][] trail;         // tick, x, y, z, 1 = violeta
+        double[][] sounds;        // tick, cual de SOUNDS, tono
         int finalHit;
         double[] bossEnd;
         double[] victimEnd;
     }
+
+    // sonidos propios (assets/threadbreaker/sounds.json), en el orden de tools/cine_anim.py
+    private static final String[] SOUNDS = {"rush.draw", "rush.dash", "rush.slash", "rush.heavy", "rush.unsheathe"};
 
     private static Data data;
 
@@ -83,6 +87,7 @@ final class UnknownRush {
     private int t = -PREP;
     private boolean started;
     private boolean finished;
+    private boolean survived;       // aguanto con medio corazon: viene el CHAOS BREAKER
     private int side = 1;           // -1 = la camara se pone al otro lado porque hay pared
     private int blow;
 
@@ -212,6 +217,12 @@ final class UnknownRush {
         for (double[] h : data.hits) {
             if ((int) h[0] == frame) impact(at(h[1], h[2], h[3]), h[4], frame >= data.finalHit - 40);
         }
+        for (double[] s : data.sounds) {
+            if ((int) s[0] != frame) continue;
+            Vec3 point = at(0, 1.4, data.frames[frame][data.parts.indexOf("dummy_torso")][2]);
+            boss.run(UnknownBoss.fmt("playsound threadbreaker:%s hostile @a %.2f %.2f %.2f 1.4 %.2f",
+                    SOUNDS[(int) s[1]], point.x, point.y, point.z, s[2]));
+        }
         for (double[] w : data.trail) {
             if ((int) w[0] != frame) continue;
             Vec3 point = at(w[1], w[2], w[3]);
@@ -268,8 +279,10 @@ final class UnknownRush {
         });
         boss.run(UnknownBoss.fmt("particle minecraft:crit %.2f %.2f %.2f 0.15 0.15 0.15 0.9 %d force",
                 point.x, point.y, point.z, (int) (12 * strength)));
-        boss.sound(strength >= 1.6 ? "item.mace.smash_ground_heavy" : "entity.player.attack.strong", point,
-                strength >= 1.6 ? 0.8f : 1.1f);
+        if (dark) {           // los tajos normales suenan con los sonidos propios
+            boss.sound(strength >= 1.6 ? "item.mace.smash_ground_heavy" : "entity.player.attack.strong", point,
+                    strength >= 1.6 ? 0.8f : 1.1f);
+        }
         if (strength < 1.6) return;
         standing(dark ? "fx_ring_violet" : "fx_ring", point, 2.0 * strength, 10);
         boss.flash(point, dark ? "0x70A040FF" : "0x70C0F0FF");
@@ -334,8 +347,17 @@ final class UnknownRush {
         }
         ((EntityAccessor) p).tb$setInvulnerableTime(0);
         boss.hurt(p, FINISHER);
+        if (p.isAlive() && p.getHealth() <= 1f) {       // medio corazon (o un totem)
+            survived = true;
+            return;
+        }
         boss.run("effect give " + targetId + " minecraft:darkness 2 0 true");
         boss.sendStun(p.getId(), 30, 1);
+    }
+
+    /** A quien hay que rematar con el CHAOS BREAKER, o null. */
+    UUID survivor() {
+        return survived ? targetId : null;
     }
 
     void finish() {
