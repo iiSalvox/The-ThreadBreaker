@@ -95,4 +95,8 @@ final class Tuning {
     static final float WEAPON_DROP_CHANCE = 0.25f;
 
     private Tuning() {}
+
+    // finisher: vida a la que se rinde (0.01 = 1 %) y cuanto le empujan
+    static final float FINISHER_HP = 0.01f;
+    static final double FINISHER_PUSH = 6;
 }

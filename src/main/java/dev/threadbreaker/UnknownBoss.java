@@ -16,6 +16,9 @@ import java.util.Set;
 import java.util.UUID;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -80,7 +83,7 @@ public final class UnknownBoss {
 
     private enum Mode {
         IDLE, CHASE, COMBO, JUMP, CIRCLE, END, RECOVER, RUSH, DRILL, QTE,
-        BASIC, HURT, REVENGE, DESPERATION, QUAD, EVADE, BLOCK, THROW, SHOCK, CHAOS
+        BASIC, HURT, REVENGE, DESPERATION, QUAD, EVADE, BLOCK, THROW, SHOCK, CHAOS, FINISH
     }
 
     private static final class Data {
@@ -109,6 +112,9 @@ public final class UnknownBoss {
     Vec3 pos;
     private UnknownRush rush;
     private UnknownChaos chaos;
+    private UnknownFinisher finisher;
+    private Vec3 lastStand;               // a 1 % de vida: desde donde le empujan
+    private boolean beaten;               // ya esta rendido: la vida no baja mas
     private UnknownQte qte;
     private UnknownDesperation desperation;
     private final Vec3 home;              // donde aparecio: centro de la arena
@@ -171,6 +177,17 @@ public final class UnknownBoss {
         }
 
         UnknownRush.load();
+        UnknownFinisher.load();
+
+        // clic derecho sobre el jefe rendido: empieza el remate
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+            UnknownBoss boss = current;
+            if (boss == null || !(player instanceof ServerPlayer p) || !entity.getUUID().equals(boss.body)) {
+                return InteractionResult.PASS;
+            }
+            if (hand == InteractionHand.MAIN_HAND && boss.finisher != null) boss.finisher.begin(p);
+            return InteractionResult.SUCCESS;
+        });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
             LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("unknown")
@@ -206,6 +223,14 @@ public final class UnknownBoss {
             root.then(Commands.literal("rush").executes(c -> force(Mode.RUSH)));
             root.then(Commands.literal("chaos").executes(c -> force(Mode.CHAOS)));
             root.then(Commands.literal("drill").executes(c -> force(Mode.DRILL)));
+            // prueba del finisher sin tener que bajarle la vida
+            root.then(Commands.literal("finisher").executes(c -> {
+                if (current == null || current.finisher != null) return 0;
+                current.hp = HEALTH * Tuning.FINISHER_HP;
+                current.beaten = true;
+                current.lastStand = c.getSource().getPosition();
+                return 1;
+            }));
             root.then(Commands.literal("hp").then(Commands.argument("vida", IntegerArgumentType.integer(1, (int) HEALTH))
                     .executes(c -> {
                         if (current == null) return 0;
@@ -223,6 +248,7 @@ public final class UnknownBoss {
             if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return true;   // /kill
             // asfixia, cactus, fuego, caidas...: el escenario no le hace dano ni le frena
             if (source.getEntity() == null) return false;
+            if (boss.beaten) return false;                     // ya solo queda rematarlo
             if (boss.qte != null || boss.mode == Mode.REVENGE || (boss.age - boss.lastHitBy.getOrDefault(boss.attackerId(source.getEntity()), -100) < 10
                     && ((EntityAccessor) entity).tb$getInvulnerableTime() > 0)) return false;
             // proyectiles: se decide en el impacto, vengan de donde vengan
@@ -250,6 +276,7 @@ public final class UnknownBoss {
                         boss.senses.count);
             }
             boss.damageBoss(taken);
+            if (boss.beaten) boss.lastStand = source.getEntity().position();
             boss.revenge.hit(amount);
             // contra un grupo no se aturde, y solo una vez cada pocos segundos
             if (boss.senses.count < 2 && amount >= 4 && boss.age - boss.lastFlinch >= Tuning.FLINCH_COOLDOWN) {
@@ -268,7 +295,8 @@ public final class UnknownBoss {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (current != null) current.tick();
             // red de seguridad: nadie se queda de espectador por una cinematica cortada
-            if (++sweep % 20 == 0 && (current == null || current.rush == null && current.qte == null && current.chaos == null)) {
+            if (++sweep % 20 == 0 && (current == null || current.rush == null && current.qte == null && current.chaos == null
+                    && (current.finisher == null || !current.finisher.filming()))) {
                 UnknownRush.restoreLeftovers(server);
             }
         });
@@ -292,6 +320,7 @@ public final class UnknownBoss {
         current = null;
         boss.endRush();
         boss.endChaos();
+        boss.endFinisher();
         boss.endQte();
         boss.endDesperation();
         boss.clearEffects();
@@ -452,6 +481,7 @@ public final class UnknownBoss {
             die();
             return;
         }
+        if (lastStand != null) surrender();
         trackPlayers();
         ServerPlayer seen = senses.observe(AGGRO);
         // no cambia de victima a mitad de un ataque
@@ -524,6 +554,12 @@ public final class UnknownBoss {
                     if (p != null && p.isAlive()) start(Mode.CHAOS, p);
                 }
             }
+            case FINISH -> {
+                if (!finisher.tick()) {
+                    vanish();
+                    return;
+                }
+            }
             case CHAOS -> {
                 if (!chaos.tick()) {
                     endChaos();
@@ -545,6 +581,38 @@ public final class UnknownBoss {
         for (UUID part : parts) teleport(part, pos, yaw);
         updateBar();
         run("bossbar set threadbreaker:unknown players @a");
+    }
+
+    /** Llega al 1 %: corta lo que estuviera haciendo y sale despedido. */
+    private void surrender() {
+        Vec3 pusher = lastStand;
+        lastStand = null;
+        endRush();
+        endChaos();
+        endQte();
+        endDesperation();
+        clearEffects();
+        drill(false);
+        counter = false;
+        arrow = null;
+        for (int i = 0; i < 80 && fits(pos.add(0, -0.25, 0)); i++) pos = pos.add(0, -0.25, 0);
+        mode = Mode.FINISH;
+        finisher = new UnknownFinisher(this, pusher);
+    }
+
+    private void endFinisher() {
+        if (finisher == null) return;
+        finisher.finish();
+        finisher = null;
+    }
+
+    /** Fin del finisher: desaparece sin explosion y suelta su botin. */
+    private void vanish() {
+        if (Math.random() < Tuning.WEAPON_DROP_CHANCE) {
+            run(fmt("summon minecraft:item %.3f %.3f %.3f {Item:{id:\"threadbreaker:threadbreaker\",count:1}}",
+                    pos.x, pos.y + 1, pos.z));
+        }
+        remove();
     }
 
     private void endChaos() {
@@ -1223,7 +1291,14 @@ public final class UnknownBoss {
 
     // ---------- vida y efectos ----------
     void damageBoss(float amount) {
-        hp = Math.max(0, hp - amount);
+        // no muere a golpes: se queda al 1 % esperando el finisher
+        float floor = HEALTH * Tuning.FINISHER_HP;
+        if (beaten) return;
+        if (hp - amount <= floor) {
+            hp = floor;
+            beaten = true;
+            lastStand = pos.add(forward());
+        } else hp -= amount;
         run(fmt("particle minecraft:damage_indicator %.2f %.2f %.2f 0.3 0.4 0.3 0.1 6", pos.x, pos.y + 1.6, pos.z));
         sound("entity.iron_golem.hurt", pos, 0.8f);
     }

@@ -28,7 +28,7 @@ final class Fx {
         this.boss = boss;
     }
 
-    void play(String model, Vec3 at, int life, float yaw, Anim anim) {
+    UUID play(String model, Vec3 at, int life, float yaw, Anim anim) {
         One one = new One();
         one.at = at;
         one.life = life;
@@ -37,6 +37,7 @@ final class Fx {
         one.id = boss.display(model, at, transform(anim.at(0)));
         boss.teleport(one.id, at, yaw);
         live.add(one);
+        return one.id;
     }
 
     void tick() {

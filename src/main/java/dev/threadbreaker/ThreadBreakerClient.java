@@ -29,6 +29,10 @@ public final class ThreadBreakerClient implements ClientModInitializer {
             if (payload.ticks() > 0) {
                 long now = System.currentTimeMillis();
                 long end = now + payload.ticks() * 50L;
+                if (payload.pose() == FinisherPose.ID) {
+                    FinisherPose.barsUntil = end - 1000;
+                    FinisherPose.start(now, payload.ticks());
+                }
                 if (payload.pose() == 1) DOWNED.put(payload.entityId(), end);
                 if (payload.pose() == 0) KNEELING.put(payload.entityId(), end);
                 else POSES.put(payload.entityId(), new long[] {payload.pose(), now, end});

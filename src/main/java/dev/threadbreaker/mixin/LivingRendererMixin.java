@@ -34,7 +34,10 @@ public class LivingRendererMixin {
         long[] pose = ThreadBreakerClient.POSES.get(entity.getId());
         long now = System.currentTimeMillis();
         ((FabricRenderState) state).setData(ComboPose.QTE, pose != null && now < pose[2]
-                ? dev.threadbreaker.PlayerPose.sample((int) pose[0], (now - pose[1]) / 50f) : null);
+                ? (pose[0] == dev.threadbreaker.FinisherPose.ID
+                        ? dev.threadbreaker.FinisherPose.sample((now - pose[1]) / 50f)
+                        : dev.threadbreaker.PlayerPose.sample((int) pose[0], (now - pose[1]) / 50f))
+                : null);
         if (pose != null && now < pose[2]) {   // el cuerpo mira hacia donde apunta el jugador
             state.bodyRot = entity.getYRot();
             state.yRot = 0;

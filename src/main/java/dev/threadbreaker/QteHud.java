@@ -63,7 +63,14 @@ final class QteHud {
     static void draw(GuiGraphicsExtractor graphics, DeltaTracker delta) {
         QtePayload q = data;
         Minecraft client = Minecraft.getInstance();
-        if (q == null || client.player == null) return;
+        if (client.player == null) return;
+        if (client.player.isSpectator() && System.currentTimeMillis() < FinisherPose.barsUntil) {
+            impact(graphics);
+            int bar = graphics.guiHeight() / 10;
+            graphics.fill(0, 0, graphics.guiWidth(), bar, 0xFF000000);
+            graphics.fill(0, graphics.guiHeight() - bar, graphics.guiWidth(), graphics.guiHeight(), 0xFF000000);
+        }
+        if (q == null) return;
         long now = System.currentTimeMillis();
         // el resultado se queda un momento; si el servidor deja de mandar, se quita solo
         if (now - at > (q.state() == 0 ? 2000 : 1500)) {
@@ -80,6 +87,37 @@ final class QteHud {
         } else {
             String text = q.state() == 1 ? "PARRY!" : q.state() == 2 ? "FALLASTE" : "GAME OVER";
             label(graphics, client, text, w / 2, h - 90, 1.5f, q.state() == 1 ? 0xFFFFE27A : 0xFFFF5566);
+        }
+    }
+
+    /** Fotograma de impacto: destello blanco y lineas de velocidad hacia el centro. */
+    private static void impact(GuiGraphicsExtractor graphics) {
+        float[] hit = FinisherPose.impact(System.currentTimeMillis());
+        if (hit == null) return;
+        int strength = (int) hit[0];
+        float age = hit[1];
+        int w = graphics.guiWidth(), h = graphics.guiHeight();
+        if (strength >= 2 && age < 3) {
+            float white = (strength >= 3 ? 0.85f : 0.5f) * (1 - age / 3);
+            graphics.fill(0, 0, w, h, (int) (white * 255) << 24 | 0xF2F6FF);
+        }
+        float life = strength >= 2 ? 7 : 3;
+        if (age >= life) return;
+        float fade = 1 - age / life;
+        int far = (int) Math.hypot(w, h) / 2 + 4;
+        Random lines = new Random((long) (age * 2) * 31 + strength);      // cambian cada dos imagenes
+        int count = strength >= 2 ? 56 : 22;
+        for (int i = 0; i < count; i++) {
+            float angle = (float) ((i + lines.nextFloat()) * Math.PI * 2 / count);
+            int near = (int) (far * (0.42f + 0.3f * lines.nextFloat()));
+            int thick = 1 + lines.nextInt(strength >= 2 ? 3 : 2);
+            int rgb = lines.nextInt(4) == 0 ? 0x101018 : 0xFFFFFF;
+            graphics.pose().pushMatrix();
+            graphics.pose().translate(w / 2f, h / 2f);
+            graphics.pose().rotate(angle);
+            graphics.fill(near + (far - near) / 2, 0, far, thick, (int) (fade * 190) << 24 | rgb);
+            graphics.fill(near, 0, near + (far - near) / 2, 1, (int) (fade * 130) << 24 | rgb);
+            graphics.pose().popMatrix();
         }
     }
 

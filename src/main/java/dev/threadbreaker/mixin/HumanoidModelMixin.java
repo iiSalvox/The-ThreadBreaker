@@ -56,6 +56,13 @@ public class HumanoidModelMixin {
         leftLeg.xRot = q[5];
         head.xRot = q[6];
         head.yRot = q[9];
+        if (q.length > 15) {       // finisher: brazos abiertos de lado y cuerpo articulado desde la cadera
+            rightArm.zRot = q[14];
+            leftArm.zRot = q[15];
+            rig(q[7], q[8], q[4], q[5]);
+            tumble(q[11], q[12], q[13]);
+            return;
+        }
         if (q[10] > 0) {
             lie(q[10]);
             return;
@@ -109,6 +116,26 @@ public class HumanoidModelMixin {
         ModelPart root = ((Model<?>) (Object) this).root();
         root.z += 5 * hit;                      // sacudida hacia atras y a un lado
         root.x += 2 * hit * side;
+    }
+
+    /** El torso gira e inclina sobre la cadera, y cabeza y hombros van pegados a el. */
+    private void rig(float twist, float angle, float right, float left) {
+        float a = Mth.cos(right), b = Mth.cos(left);
+        float hip = 12 + 12 * (1 - (0.75f * Math.max(a, b) + 0.25f * Math.min(a, b)));
+        float st = Mth.sin(twist), ct = Mth.cos(twist), sl = Mth.sin(angle), cl = Mth.cos(angle);
+        body.xRot = angle;
+        body.yRot = twist;
+        for (ModelPart part : new ModelPart[] {head, body}) {
+            part.x = -12 * sl * st;
+            part.y = hip - 12 * cl;
+            part.z = -12 * sl * ct;
+        }
+        rightArm.x = -5 * ct - 10 * sl * st;
+        leftArm.x = 5 * ct - 10 * sl * st;
+        rightArm.z = 5 * st - 10 * sl * ct;
+        leftArm.z = -5 * st - 10 * sl * ct;
+        rightArm.y = leftArm.y = hip - 10 * cl;
+        rightLeg.y = leftLeg.y = hip;
     }
 
     /** Voltereta y giro de cuerpo entero alrededor de la cintura. */
